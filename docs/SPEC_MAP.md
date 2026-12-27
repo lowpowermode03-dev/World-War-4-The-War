@@ -152,3 +152,14 @@ deterrence failure requires forcing every safeguard down. Restraint is the optim
 | Real asset research with licensing | Verified downloads via GitHub (sandbox egress limits documented); Soldier.glb inspected (magic/size/rig/clips) and integrated with recorded license; Kenney/Quaternius/PolyHaven/Sketchfab/Mixamo documented as manual-drop paths with reasons |
 | Modular pipeline (GLB, rigs, retargeting, PBR sets, sockets, LOD, fallbacks) | `src3d/assets.js` + vendored GLTFLoader; Settings toggle authored/procedural; manifest with provenance |
 | Priority: one exceptionally detailed soldier | Hero tier in `src3d/soldier3d.js` (layered carrier/MOLLE, helmet furniture, comms/hydration kit, face detail) |
+
+
+## Addendum 6 (v0.6) — engine research & Babylon PoC
+
+| Requirement | Implementation |
+| --- | --- |
+| Research Babylon/PlayCanvas/Godot/Unity/O3DE + others | `docs/ENGINE_EVALUATION.md` with official-doc evidence; Defold/Bevy considered briefly |
+| Objective comparison (16 criteria) + measured payloads/API tests | Scorecard in the evaluation doc; npm size measurements; NullEngine/import headless tests recorded with exact results |
+| Select best engine on evidence | Babylon.js wins capability (65/80); Three.js retained for production until PoC browser gate passes — rationale + migration triggers/plan in doc |
+| Proof of concept | `poc/babylon.html` + `poc/babylon-entry.js` → tree-shaken bundle: GLB soldier w/ Idle/Walk/Run crossfade, PBR ground (game roads/mud), tank, shadows, third/first-person, touch joystick, FPS HUD |
+| Honest final evaluation | Decision section + remaining limitations (iOS Safari ceilings, asset quality dominance, multiplayer needs server layer) |

@@ -211,3 +211,18 @@ behind the same interfaces without touching the simulation.
   hydration tube, coiled radio cord + mic boom, wrist watch, elbow pads,
   boot soles, sleeve patch, iris/stubble face detail, 512px camo.
   Detail tiers: hero 122 meshes / full ~67 / low ~55 (patrols run low).
+
+
+## v0.6 — Engine evaluation: Babylon.js measured best; PoC built, migration gated on browser test
+
+`docs/ENGINE_EVALUATION.md` — full research with measured payloads (Three.js
+0.16 MB gzip vs PlayCanvas 0.74 vs Babylon tree-shaken PoC bundle 0.62),
+headless API verification (Babylon NullEngine animation exactness,
+PlayCanvas 2.25 import), official-doc evidence (Godot web = WebGL2-only,
+no WebGPU/C#; O3DE has no web publishing; Unity WebGL iOS memory reports),
+and a 16-criterion scorecard: **Babylon 65 > PlayCanvas 62 > Three.js 57**
+> Unity 53.5 > Godot 49 > O3DE 48 (of 80). Babylon.js is selected for the
+next rendering iteration; production stays on the verified Three.js layer
+until the PoC passes in a real browser per the staged plan.
+**Try the PoC:** open `/poc/babylon.html` — same Soldier.glb, PBR ground
+with our roads/mud, tank, shadows, WASD + touch joystick, C for first-person.
