@@ -74,7 +74,7 @@ export function camoMaps(faction, seed = 7, size = 256) {
 }
 
 export function fabricMaterial(faction, seed, opts = {}) {
-  const m = camoMaps(faction, seed);
+  const m = camoMaps(faction, seed, opts.size || 256);
   return new THREE.MeshStandardMaterial({
     map: m.map, roughnessMap: m.roughnessMap, bumpMap: m.bumpMap, bumpScale: 0.6,
     roughness: 1, metalness: 0, color: opts.tint || 0xffffff,

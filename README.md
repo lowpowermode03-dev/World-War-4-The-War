@@ -189,3 +189,25 @@ photoreal human assets require an engine art pipeline (sculpting, mocap,
 8K PBR sets) that a browser prototype can't include. The layer is built
 so authored GLTF soldiers/vehicles can replace the procedural builders
 behind the same interfaces without touching the simulation.
+
+
+## v0.5 — Honest limitations, real licensed assets, modular pipeline
+
+- **`docs/LIMITATIONS_AND_PIPELINE.md`** — the specific capability matrix:
+  direct vs procedural approximation vs external-asset vs engine-required
+  vs not-reasonable-here, feature by feature, plus a verified asset
+  research log (what was downloaded, inspected, and licensed).
+- **Real asset integrated**: the three.js `Soldier.glb` (2.06 MB verified,
+  49-bone Mixamo rig, full finger bones, Idle/Walk/Run clips) now lives in
+  `assets/models/` and loads through the pipeline — toggle it in
+  Settings → "Authored GLB soldier". License recorded in the manifest
+  (three.js MIT umbrella; verify Mixamo upstream terms commercially).
+- **Asset pipeline** (`src3d/assets.js`): GLB loading + height fitting,
+  bone alias maps, world-delta animation retargeting (unit-tested),
+  equipment sockets, PBR texture-set loading, LOD registration —
+  procedural builders remain automatic fallbacks everywhere.
+- **Hero soldier tier**: the playable soldier now carries layered kit —
+  plate carrier with MOLLE geometry, helmet NVG mount/rails/straps,
+  hydration tube, coiled radio cord + mic boom, wrist watch, elbow pads,
+  boot soles, sleeve patch, iris/stubble face detail, 512px camo.
+  Detail tiers: hero 122 meshes / full ~67 / low ~55 (patrols run low).

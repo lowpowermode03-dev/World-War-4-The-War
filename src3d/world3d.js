@@ -403,13 +403,85 @@ export class World3D {
   }
   _rigFor(key, spec) {
     if (!this.soldiers.has(key)) {
-      const full = { ...makeSoldierSpec(spec.seed, spec), rankIndex: spec.rankIndex || 0, callsign: spec.callsign || "", weaponKind: spec.weaponKind || "assault" };
+      const full = { ...makeSoldierSpec(spec.seed, spec), rankIndex: spec.rankIndex || 0, callsign: spec.callsign || "", weaponKind: spec.weaponKind || "assault", detail: spec.detail || "full", eyeColor: spec.eyeColor };
       const rig = buildSoldier(full, this.sharedMats);
       this.scene.add(rig.group);
       this.soldiers.set(key, rig);
     }
     return this.soldiers.get(key);
   }
+
+  // ---- Authored GLB player (pipeline path; procedural rig is the fallback) ----
+  setAuthoredMode(enabled) {
+    this.authoredEnabled = !!enabled;
+    if (enabled && !this._authoredLoading && !this.authored?.ready && !this.authored?.failed) this._loadAuthored();
+  }
+  async _loadAuthored() {
+    this._authoredLoading = true;
+    try {
+      const A = await import("./assets.js");
+      const gltf = await A.loadGLB("assets/models/Soldier.glb");
+      const THREE_M = THREE;
+      const group = gltf.scene;
+      group.traverse((o) => { if (o.isMesh) { o.castShadow = true; o.receiveShadow = false; } });
+      A.fitToHeight(group, 1.78, THREE_M);
+      const bones = A.findBones(group, ["mixamorig:RightHand", "mixamorig:LeftHand", "mixamorig:Spine2", "mixamorig:Head"]);
+      const mixer = new THREE_M.AnimationMixer(group);
+      const actions = {};
+      for (const clip of gltf.animations) {
+        const act = mixer.clipAction(clip);
+        act.enabled = true;
+        actions[clip.name.toLowerCase()] = act;
+      }
+      if (actions.idle) actions.idle.play();
+      // world-placed weapon + chest patch (orientation-safe: follows hand bone position, faces character forward)
+      const mats = { dark: metalMaterial(0x2c2f33, 0.5), glow: new THREE_M.MeshStandardMaterial({ color: 0xffb84d, emissive: 0xff9a2e, emissiveIntensity: 1.6 }) };
+      const wep = buildWeaponModel("assault", mats);
+      this.scene.add(wep.group);
+      group.visible = false;
+      this.scene.add(group);
+      this.authored = { ready: true, group, mixer, actions, bones, wep, mats, cur: "idle", kind: "assault" };
+    } catch (err) {
+      this.authored = { failed: true, error: err };
+      console.warn("[ww4] authored soldier unavailable, procedural fallback:", err);
+    }
+    this._authoredLoading = false;
+  }
+  _syncAuthored(tac, state, dt, p3, heading2d, gaitSpeed) {
+    const A = this.authored;
+    if (!A?.ready) return false;
+    if (this.mode === "first") { A.group.visible = false; A.wep.group.visible = false; return true; }
+    A.group.visible = true;
+    A.group.position.set(p3.x, 0, p3.z);
+    A.group.rotation.y = yawOf(heading2d);
+    const want = gaitSpeed > 3.4 ? "run" : gaitSpeed > 0.35 ? "walk" : "idle";
+    if (want !== A.cur && A.actions[want]) {
+      const prev = A.actions[A.cur];
+      A.actions[want].reset().fadeIn(0.16).play();
+      if (prev) prev.fadeOut(0.16);
+      A.cur = want;
+    }
+    A.mixer.update(dt);
+    // weapon kind follow
+    const kind = tac.weaponId || "assault";
+    if (kind !== A.kind) {
+      A.kind = kind;
+      if (A.wep) { this.scene.remove(A.wep.group); }
+      A.wep = buildWeaponModel(kind, A.mats);
+      this.scene.add(A.wep.group);
+    }
+    // weapon follows the right-hand bone, pointed along character facing
+    const hand = A.bones["mixamorig:RightHand"];
+    if (hand && tac.weapon === "pulse") {
+      A.wep.group.visible = true;
+      const hp = new THREE.Vector3(); hand.getWorldPosition(hp);
+      const fwd = new THREE.Vector3(Math.sin(A.group.rotation.y), 0, Math.cos(A.group.rotation.y));
+      A.wep.group.position.copy(hp).addScaledVector(fwd, 0.06);
+      A.wep.group.rotation.set(0, A.group.rotation.y, 0);
+    } else if (A.wep) A.wep.group.visible = false;
+    return true;
+  }
+
   sync(tac, state, dt) {
     if (!this._built) return;
     const r = tac.region;
@@ -441,7 +513,7 @@ export class World3D {
     else if (tac.weapon === "tool" && nearPoint && gaitSpd < 0.4) pMode = "kneel";
     else if ((tac._boggedT || 0) > 0) pMode = "stand";
     const playerSpeedForGait = inVeh ? 0 : gaitSpd;
-    const specP = { seed: "pl-" + state.player.callsign, faction: "lantern", role: career.specialization || "infantry", rankIndex: career.rankIndex || 0, callsign: state.player.callsign, weaponKind: tac.weaponId || "assault" };
+    const specP = { seed: "pl-" + state.player.callsign, faction: "lantern", role: career.specialization || "infantry", rankIndex: career.rankIndex || 0, callsign: state.player.callsign, weaponKind: tac.weaponId || "assault", detail: "hero" };
     const rigP = this._rigFor(keyP, specP);
     if (rigP.spec.weaponKind !== specP.weaponKind) rigP.setWeapon(specP.weaponKind);
     const aimYawW = this.mode === "first" || this.mode === "third" ? (this.yaw + Math.PI) : null;
@@ -458,10 +530,15 @@ export class World3D {
     };
     tac._stumbleKick = 0;
     const pHeading = attacking && !inVeh && this.mode !== "cinematic" ? tac._aim3d ?? p.angle : (srcSpd > 12 ? Math.atan2(p.vy || 0, p.vx || 0) : p.angle);
+    const authoredLive = this.authoredEnabled && this.authored?.ready;
     this._syncSoldier(keyP, () => specP, { x: p.x, y: p.y }, pHeading, { ...poseP, speed: playerSpeedForGait }, dt);
+    if (authoredLive && !inVeh) {
+      const pp3 = to3(p.x, p.y);
+      this._syncAuthored(tac, state, dt, pp3, pHeading, playerSpeedForGait);
+    } else if (this.authored?.group) { this.authored.group.visible = false; this.authored.wep?.group && (this.authored.wep.group.visible = false); }
     // visibility by camera mode / vehicle
-    rigP.group.visible = this.mode !== "first" && (!inVeh || (inVeh === "tank" && tac.station === "commander"));
-    if (inVeh === "tank" && tac.station === "commander") {
+    rigP.group.visible = !authoredLive && this.mode !== "first" && (!inVeh || (inVeh === "tank" && tac.station === "commander"));
+    if (!authoredLive && inVeh === "tank" && tac.station === "commander") {
       // commander torso above hatch
       const tv = this.vehicles.get("tank");
       if (tv) {
@@ -475,7 +552,7 @@ export class World3D {
     // --- mates ---
     tac.mates.forEach((mt, i) => {
       const key = "mate" + i;
-      const sp = { seed: "mate-" + mt.name, faction: "lantern", role: mt.role || "infantry", weaponKind: "assault" };
+      const sp = { seed: "mate-" + mt.name, faction: "lantern", role: mt.role || "infantry", weaponKind: "assault", detail: "full" };
       const spd = Math.min(7, Math.hypot(mt.vx || 0, mt.vy || 0) * 0.028);
       this._syncSoldier(key, () => sp, mt, mt.angle ?? 0, {
         speed: spd > 0 ? spd : undefined, mode: spd > 3.6 ? "run" : spd > 0.35 ? "walk" : "stand",
@@ -487,7 +564,7 @@ export class World3D {
     // --- patrols (hostiles) ---
     tac.patrols.slice(0, 10).forEach((pa, i) => {
       const key = "patrol" + i;
-      const sp = { seed: "patrol-" + i + "-" + (pa.home?.x || i), faction: "hostile", role: "infantry", weaponKind: "assault" };
+      const sp = { seed: "patrol-" + i + "-" + (pa.home?.x || i), faction: "hostile", role: "infantry", weaponKind: "assault", detail: "low" };
       const disabled = tac.time < (pa.disabledUntil || 0);
       const near = Math.hypot(pa.x - p.x, pa.y - p.y) < 300;
       const heading = disabled ? (pa.angle ?? 0) : near ? Math.atan2(p.y - pa.y, p.x - pa.x) : (pa.angle ?? (pa.dir > 0 ? 0.3 : Math.PI - 0.3));

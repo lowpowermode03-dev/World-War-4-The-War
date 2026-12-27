@@ -18,6 +18,7 @@ function limb(r1, r2, len, mat) {
   m.position.y = -len / 2; m.castShadow = true;
   return m;
 }
+function cyl2(rt, rb, h, mat, seg = 10) { const m = new THREE.Mesh(new THREE.CylinderGeometry(rt, rb, h, seg), mat); m.castShadow = true; return m; }
 function box(w, h, d, mat) { const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), mat); m.castShadow = true; return m; }
 
 // ---------- weapon view-models (structured low-poly, pulse-era fiction) ----------
@@ -73,9 +74,14 @@ export function buildWeaponModel(kind, mats) {
 }
 
 // ---------- fingered hand ----------
-function buildHand(side, gloveMat, skinMat) {
+function buildHand(side, gloveMat, skinMat, detail = "full") {
   const hand = new THREE.Group();
   const palm = box(0.048, 0.085, 0.026, gloveMat); palm.position.y = -0.045; hand.add(palm);
+  if (detail === "low") { // LOD mitten: palm + thumb lump + finger block
+    const block = box(0.046, 0.055, 0.024, gloveMat); block.position.set(0, -0.11, 0.002); hand.add(block);
+    const th = box(0.016, 0.04, 0.016, gloveMat); th.position.set((side === "L" ? -1 : 1) * 0.03, -0.07, 0.008); th.rotation.z = (side === "L" ? 1 : -1) * 0.5; hand.add(th);
+    return { group: hand, fingers: [{ j1: th, j2: th, thumb: true }] };
+  }
   const fingers = [];
   const sgn = side === "L" ? 1 : -1;
   for (let i = 0; i < 4; i++) {
@@ -101,7 +107,9 @@ function buildHand(side, gloveMat, skinMat) {
 export function buildSoldier(spec, sharedMats) {
   const H = spec.height, bulk = spec.bulk;
   const gear = ROLE_GEAR[spec.role] || ROLE_GEAR.infantry;
-  const uniMat = sharedMats.uniform(spec.faction, spec.seed);
+  const detail = spec.detail || "full";
+  const hero = detail === "hero";
+  const uniMat = hero ? fabricMaterial(spec.faction, spec.seed, { size: 512 }) : sharedMats.uniform(spec.faction, spec.seed);
   const darkMat = new THREE.MeshStandardMaterial({ color: 0x33382f, roughness: 0.9 });
   const skinMat = skinMaterial(spec.skinTone, spec.faceSeed % 1000);
   const gloveMat = new THREE.MeshStandardMaterial({ color: 0x3c4034, roughness: 0.95 });
@@ -140,6 +148,28 @@ export function buildSoldier(spec, sharedMats) {
     const patch = new THREE.Mesh(new THREE.PlaneGeometry(0.17 * H, 0.085 * H),
       new THREE.MeshStandardMaterial({ map: patchTexture({ faction: spec.faction, rankIndex: spec.rankIndex || 0, name: spec.callsign || "", medic: gear.medic, mp: gear.mp }), roughness: 0.9 }));
     patch.position.set(0, 0.14 * H, 0.088 * H); chest.add(patch);
+    if (hero) { // MOLLE webbing rows + cummerbund + plate bevel: layered carrier geometry
+      for (let row = 0; row < 3; row++) {
+        const rail = box(0.15 * H, 0.012 * H, 0.006 * H, darkMat);
+        rail.position.set(0, (0.115 - row * 0.045) * H, 0.096 * H); chest.add(rail);
+        for (let li = 0; li < 6; li++) {
+          const loop = box(0.014 * H, 0.032 * H, 0.004 * H, darkMat);
+          loop.position.set((-0.0625 + li * 0.025) * H, (0.115 - row * 0.045) * H, 0.1 * H); chest.add(loop);
+        }
+      }
+      for (const sx of [-1, 1]) {
+        const cumb = box(0.03 * H, 0.13 * H, 0.1 * H, uniMat);
+        cumb.position.set(sx * 0.115 * H * bulk, 0.06 * H, 0); chest.add(cumb);
+      }
+      const plateTop = box(0.17 * H, 0.05 * H, 0.02 * H, darkMat);
+      plateTop.position.set(0, 0.185 * H, 0.082 * H); plateTop.rotation.x = 0.3; chest.add(plateTop);
+    }
+  }
+  if (hero) { // jacket collar + hem flare
+    const collar = new THREE.Mesh(new THREE.TorusGeometry(0.052 * H, 0.016 * H, 8, 18), uniMat);
+    collar.rotation.x = Math.PI / 2 - 0.25; collar.position.y = 0.2 * H; collar.castShadow = true; chest.add(collar);
+    const hem = new THREE.Mesh(new THREE.CylinderGeometry(0.105 * H * bulk, 0.125 * H * bulk, 0.07 * H, 14, 1, true), uniMat);
+    hem.scale.z = 0.74; hem.position.y = -0.02 * H; hem.castShadow = true; hips.add(hem);
   }
   // backpack + antenna (spring secondary motion)
   let pack = null, antenna = null;
@@ -161,6 +191,35 @@ export function buildSoldier(spec, sharedMats) {
   const flap = box(0.2 * H, 0.16 * H, 0.012, new THREE.MeshStandardMaterial({ color: 0x4c5a44, roughness: 0.7, side: THREE.DoubleSide }));
   flap.position.set(0, -0.08 * H, -0.05 * H); flap.rotation.x = 0.25; poncho.add(flap); poncho.visible = false; chest.add(poncho);
 
+  if (hero) {
+    // subdued sleeve flag patch on the left upper arm
+    const sp = new THREE.Mesh(new THREE.PlaneGeometry(0.075 * H, 0.04 * H),
+      new THREE.MeshStandardMaterial({ map: patchTexture({ faction: spec.faction, rankIndex: -1 }), roughness: 0.95 }));
+    sp.position.set(0.052 * H * bulk, -0.09 * H, 0); sp.rotation.y = Math.PI / 2; chest.add(sp); sp.position.x += 0.118 * H * bulk; sp.position.y += 0.17 * H;
+    // hydration tube: pack → over shoulder → chest clip
+    if (gear.pack) {
+      const curve = new THREE.CatmullRomCurve3([
+        new THREE.Vector3(0.05 * H, 0.16 * H, -0.13 * H), new THREE.Vector3(-0.1 * H, 0.24 * H, -0.1 * H),
+        new THREE.Vector3(-0.16 * H, 0.2 * H, 0.02 * H), new THREE.Vector3(-0.12 * H, 0.13 * H, 0.1 * H),
+      ]);
+      const tube = new THREE.Mesh(new THREE.TubeGeometry(curve, 20, 0.008 * H, 6), darkMat);
+      tube.castShadow = true; chest.add(tube);
+      const valve = cyl2(0.011 * H, 0.011 * H, 0.035 * H, darkMat); valve.position.set(-0.12 * H, 0.13 * H, 0.11 * H); valve.rotation.x = 0.8; chest.add(valve);
+    }
+    // coiled radio cord + shoulder mic
+    if (gear.radio || gear.pack) {
+      const a = new THREE.Vector3(0.09 * H, 0.12 * H, -0.04 * H), b = new THREE.Vector3(-0.13 * H, 0.185 * H, 0.03 * H);
+      const pts = []; const axis = b.clone().sub(a), len = axis.length(); axis.normalize();
+      const perp = new THREE.Vector3(0, 1, 0).cross(axis).normalize(), perp2 = axis.clone().cross(perp).normalize();
+      for (let i = 0; i <= 44; i++) {
+        const t = i / 44, ang = t * Math.PI * 2 * 12;
+        pts.push(a.clone().addScaledVector(axis, len * t).addScaledVector(perp, Math.cos(ang) * 0.008 * H).addScaledVector(perp2, Math.sin(ang) * 0.008 * H));
+      }
+      const cord = new THREE.Mesh(new THREE.TubeGeometry(new THREE.CatmullRomCurve3(pts), 64, 0.0032 * H, 5), darkMat);
+      chest.add(cord);
+      const mic = box(0.035 * H, 0.05 * H, 0.018 * H, darkMat); mic.position.copy(b); mic.rotation.x = -0.4; chest.add(mic);
+    }
+  }
   // neck + head + face
   const neck = new THREE.Group(); neck.position.y = chestTopY; chest.add(neck);
   const neckM = new THREE.Mesh(new THREE.CylinderGeometry(0.032 * H, 0.04 * H, 0.07 * H, 10), skinMat);
@@ -173,6 +232,10 @@ export function buildSoldier(spec, sharedMats) {
   for (const s of [-1, 1]) {
     const eye = new THREE.Mesh(new THREE.SphereGeometry(0.0085 * H * 1.6, 10, 8), eyeMat);
     eye.position.set(s * 0.037 * H, 0.008 * H, headR * 0.92); eye.scale.set(1.25, 0.8, 0.5); headG.add(eye);
+    if (hero) { // iris disc in front of the eye sphere
+      const iris = new THREE.Mesh(new THREE.CircleGeometry(0.0068 * H, 10), new THREE.MeshStandardMaterial({ color: spec.eyeColor || 0x4a3220, roughness: 0.25 }));
+      iris.position.set(s * 0.037 * H, 0.008 * H, headR * 0.985); headG.add(iris);
+    }
     const brow = box(0.032 * H, 0.007 * H, 0.006, hairMat);
     brow.position.set(s * 0.037 * H, 0.028 * H, headR * 0.95); headG.add(brow);
     face[s < 0 ? "browL" : "browR"] = brow;
@@ -193,8 +256,14 @@ export function buildSoldier(spec, sharedMats) {
   if (spec.beard && spec.beard !== "none") {
     const beard = new THREE.Mesh(new THREE.SphereGeometry(headR * 1.04, 16, 10, 0, Math.PI * 2, Math.PI * 0.52, Math.PI * 0.48), hairMat);
     beard.scale.set(0.94, 1.1, 0.98); beard.position.set(0, -0.012 * H, 0.004 * H); beard.rotation.x = 0.32;
+    if (spec.beard === "stubble") { beard.scale.set(0.93, 0.92, 0.97); beard.material = new THREE.MeshStandardMaterial({ color: new THREE.Color(spec.hairColor).multiplyScalar(0.85), roughness: 1, transparent: true, opacity: 0.88 }); }
     beard.material = hairMat; beard.castShadow = true; headG.add(beard);
     if (spec.beard === "goatee") beard.scale.set(0.6, 0.8, 0.9);
+  }
+  if (hero && (gear.radio || gear.pack)) { // mic boom to the mouth corner
+    const boom = cyl2(0.0035 * H, 0.0035 * H, 0.11 * H, darkMat);
+    boom.position.set(-headR * 1.05, -0.045 * H, headR * 0.55); boom.rotation.z = 1.15; boom.rotation.x = -0.5; headG.add(boom);
+    const tip = box(0.016 * H, 0.02 * H, 0.012 * H, darkMat); tip.position.set(-headR * 0.55, -0.055 * H, headR * 0.85); headG.add(tip);
   }
   // headgear by role
   if (gear.helmet) {
@@ -202,6 +271,15 @@ export function buildSoldier(spec, sharedMats) {
     helm.scale.set(0.98, 0.95, 1.08); helm.position.y = 0.018 * H; helm.castShadow = true; headG.add(helm);
     const brim = new THREE.Mesh(new THREE.TorusGeometry(headR * 1.16, 0.008 * H, 6, 24), darkMat);
     brim.rotation.x = Math.PI / 2; brim.position.y = 0.012 * H; brim.scale.set(0.98, 1.08, 1); headG.add(brim);
+    if (hero) { // NVG mount, side rails, rear counterweight, chin strap
+      const mount = box(0.035 * H, 0.03 * H, 0.03 * H, darkMat); mount.position.set(0, 0.045 * H, headR * 1.18); headG.add(mount);
+      const nvgArm = box(0.02 * H, 0.012 * H, 0.1 * H, darkMat); nvgArm.position.set(0, 0.05 * H, headR * 1.3); headG.add(nvgArm);
+      for (const sx of [-1, 1]) {
+        const rail = box(0.008 * H, 0.02 * H, 0.11 * H, darkMat); rail.position.set(sx * headR * 1.12, 0.005 * H, 0); headG.add(rail);
+        const strap = box(0.006 * H, 0.07 * H, 0.014 * H, darkMat); strap.position.set(sx * headR * 0.95, -0.055 * H, headR * 0.35); strap.rotation.x = 0.25; headG.add(strap);
+      }
+      const cw = box(0.07 * H, 0.05 * H, 0.035 * H, darkMat); cw.position.set(0, 0.03 * H, -headR * 1.12); headG.add(cw);
+    }
     if (gear.headset) {
       const band = new THREE.Mesh(new THREE.TorusGeometry(headR * 1.24, 0.007 * H, 6, 20, Math.PI), darkMat);
       band.position.y = 0.02 * H; headG.add(band);
@@ -232,8 +310,18 @@ export function buildSoldier(spec, sharedMats) {
     const elbow = new THREE.Group(); elbow.position.y = -upperLen; shoulder.add(elbow);
     elbow.add(limb(0.027 * H, 0.022 * H, foreLen, uniMat));
     const cuff = new THREE.Mesh(new THREE.CylinderGeometry(0.026 * H, 0.028 * H, 0.03 * H, 10), darkMat); cuff.position.y = -foreLen + 0.02 * H; elbow.add(cuff);
+    if (hero) { const ep = box(0.05 * H, 0.07 * H, 0.025 * H, darkMat); ep.position.set(0, 0.01 * H, -0.032 * H); elbow.add(ep); }
     const wrist = new THREE.Group(); wrist.position.y = -foreLen; elbow.add(wrist);
-    const hand = buildHand(side, gloveMat, skinMat); wrist.add(hand.group);
+    const hand = buildHand(side, gloveMat, skinMat, detail); wrist.add(hand.group);
+    if (hero) {
+      const knuckle = box(0.042, 0.05, 0.012, darkMat); knuckle.position.set(0, -0.05, -0.02); hand.group.add(knuckle);
+      if (side === "L") {
+        const watch = new THREE.Mesh(new THREE.CylinderGeometry(0.026 * H, 0.026 * H, 0.014 * H, 12), darkMat);
+        watch.position.y = 0.015 * H; watch.castShadow = true; wrist.add(watch);
+        const wface = new THREE.Mesh(new THREE.CircleGeometry(0.016 * H, 12), new THREE.MeshStandardMaterial({ color: 0x9fd8e8, emissive: 0x2a5a66, emissiveIntensity: 0.7 }));
+        wface.position.set(0, 0.015 * H, 0.027 * H); wrist.add(wface);
+      }
+    }
     return { shoulder, elbow, wrist, hand, pos: shoulder.position.clone() };
   }
   const armL = buildArm("L"), armR = buildArm("R");
@@ -249,6 +337,7 @@ export function buildSoldier(spec, sharedMats) {
     const ankle = new THREE.Group(); ankle.position.y = -shinLen; knee.add(ankle);
     const boot = box(0.055 * H, 0.05 * H, 0.14 * H, bootMat); boot.position.set(0, -0.028 * H, 0.03 * H); ankle.add(boot);
     const toe = box(0.055 * H, 0.035 * H, 0.05 * H, bootMat); toe.position.set(0, -0.036 * H, 0.105 * H); ankle.add(toe);
+    if (hero) { const sole = box(0.06 * H, 0.016 * H, 0.16 * H, new THREE.MeshStandardMaterial({ color: 0x14151a, roughness: 1 })); sole.position.set(0, -0.058 * H, 0.045 * H); ankle.add(sole); }
     return { hip, knee, ankle };
   }
   const legL = buildLeg("L"), legR = buildLeg("R");
@@ -260,6 +349,7 @@ export function buildSoldier(spec, sharedMats) {
 
   const rig = {
     spec, group: root, body, hips, spine, chest, neck, headG, face, armL, armR, legL, legR,
+    sockets: { chest, back: pack || chest, head: headG, handR: armR.wrist, handL: armL.wrist, shoulderL: armL.shoulder, shoulderR: armR.shoulder },
     weapon, uniMat, pouches, pack, antenna, poncho, H, hipY, thighLen, shinLen, upperLen, foreLen,
     phase: 0, blinkT: 1 + Math.random() * 3, expr: 0,
     springs: { antennaX: new Spring(55, 5), antennaZ: new Spring(55, 5), pack: new Spring(38, 5.5), bodyPitch: new Spring(60, 7), bodyRoll: new Spring(60, 7) },

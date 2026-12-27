@@ -24,7 +24,7 @@ const AWAY_CAP_H = 72;
 let savedSettings = {};
 try { savedSettings = JSON.parse(localStorage.getItem(SET_KEY) || "{}"); } catch (e) { savedSettings = {}; }
 const settings = Object.assign(
-  { text: "m", contrast: false, reduceMotion: false, shake: true, audio: false, subtitles: true, speed: 1, chSquad: true, chRegion: true, chCommand: true },
+  { text: "m", contrast: false, reduceMotion: false, shake: true, audio: false, subtitles: true, speed: 1, chSquad: true, chRegion: true, chCommand: true, assetMode: "procedural" },
   savedSettings,
 );
 function saveSettings() { localStorage.setItem(SET_KEY, JSON.stringify(settings)); }
@@ -35,6 +35,7 @@ function applySettings() {
   if (settings.text === "s") document.body.classList.add("text-s");
   if (settings.text === "l") document.body.classList.add("text-l");
   $("#set-text").value = settings.text;
+  const _as = $("#set-assets"); if (_as) _as.value = settings.assetMode || "procedural";
   $("#set-contrast").checked = settings.contrast;
   $("#set-motion").checked = settings.reduceMotion;
   $("#set-shake").checked = settings.shake;
@@ -1450,6 +1451,7 @@ async function cycleView3d() {
   canvas.style.visibility = "hidden"; gpuCanvas.style.visibility = "hidden";
   w.setMode(next);
   if (tac) w.build(tac, state, ROAD_SEGS);
+  w.setAuthoredMode(settings.assetMode === "authored");
   if (btn) btn.textContent = MODE3D_LABEL[next];
   tacStatus(next === "first" ? "FIRST-PERSON — drag to look, WASD moves, click/G fires your selected weapon. V cycles view."
     : next === "cinematic" ? "CINEMATIC camera — the squad, the mud, the weather, from outside. V to move on."
@@ -1606,6 +1608,11 @@ $("#country-search")?.addEventListener("input", renderCountryList);
 $("#country-continent")?.addEventListener("change", renderCountryList);
 
 // settings wiring
+$("#set-assets")?.addEventListener("change", (e) => {
+  settings.assetMode = e.target.value; saveSettings();
+  if (world3d) world3d.setAuthoredMode(settings.assetMode === "authored");
+  radio("squad", settings.assetMode === "authored" ? "Authored soldier model loading through the asset pipeline — procedural rig stands by as fallback." : "Procedural soldier rig active — reacts to wounds, aim and terrain.");
+});
 $("#set-text").addEventListener("change", (e) => { settings.text = e.target.value; saveSettings(); applySettings(); });
 $("#set-contrast").addEventListener("change", (e) => { settings.contrast = e.target.checked; saveSettings(); applySettings(); });
 $("#set-motion").addEventListener("change", (e) => { settings.reduceMotion = e.target.checked; saveSettings(); applySettings(); if (e.target.checked && gpuCanvas) gpuCanvas.style.display = "none"; });

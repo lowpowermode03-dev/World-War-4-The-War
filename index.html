@@ -265,6 +265,10 @@
         <label class="check"><input type="checkbox" id="set-shake" checked> Camera shake (gentle)</label>
         <label class="check"><input type="checkbox" id="set-audio"> Radio clicks &amp; completion tone</label>
         <label class="check"><input type="checkbox" id="set-subtitles" checked> Subtitles / radio text log</label>
+        <label class="row">Your soldier model (3D view, key V)
+          <select id="set-assets"><option value="procedural" selected>Procedural detailed rig (adapts to wounds/aim)</option><option value="authored">Authored GLB soldier (Vanguard, real walk/run clips)</option></select>
+        </label>
+        <p class="hint">Authored mode loads a licensed real-time model through the asset pipeline (`src3d/assets.js`); any failure falls back to the procedural soldier automatically.</p>
         <p class="hint">Controls are WASD/arrows + on-screen touch pad. Important information never relies on colour or sound alone, and long operations never require staying online.</p>
       </div>
       <div class="card">

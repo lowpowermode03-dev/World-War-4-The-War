@@ -141,3 +141,14 @@ deterrence failure requires forcing every safeguard down. Restraint is the optim
 | First/third/cinematic cameras | Orbit-follow third-person, first-person view-model arms+weapon with sway/reload dip, slow cinematic orbit (key V / button) |
 | PBR-style materials | Procedural albedo + roughness + bump (fabric weave, skin pores, vehicle grime, facades) on `MeshStandardMaterial`, ACES tone mapping, soft shadows |
 | 3D environment & assets | Terrain from live mud/road data, damaged buildings, modelled vehicles (truck/APC/tank/heli/Atlas/siege), weather fog/light/precipitation, smoke, carrier shadow |
+
+
+## Addendum 5 (v0.5) — limitations honesty + asset pipeline
+
+| Requirement | Implementation |
+| --- | --- |
+| Per-feature limitation evaluation | `docs/LIMITATIONS_AND_PIPELINE.md` capability matrix (direct / procedural / external assets / different engine / not reasonable) |
+| Best practical alternatives, implemented | Procedural PBR canvas sets, IK + spring secondary motion, authored GLB path, socket equipment, LOD tiers |
+| Real asset research with licensing | Verified downloads via GitHub (sandbox egress limits documented); Soldier.glb inspected (magic/size/rig/clips) and integrated with recorded license; Kenney/Quaternius/PolyHaven/Sketchfab/Mixamo documented as manual-drop paths with reasons |
+| Modular pipeline (GLB, rigs, retargeting, PBR sets, sockets, LOD, fallbacks) | `src3d/assets.js` + vendored GLTFLoader; Settings toggle authored/procedural; manifest with provenance |
+| Priority: one exceptionally detailed soldier | Hero tier in `src3d/soldier3d.js` (layered carrier/MOLLE, helmet furniture, comms/hydration kit, face detail) |
