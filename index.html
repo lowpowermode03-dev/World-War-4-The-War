@@ -187,6 +187,7 @@
           <button id="squad-mode" class="btn small">Squad order: Follow</button>
           <button id="btn-rest" class="btn small">Rest at HQ</button>
           <button id="btn-return" class="btn small">Return to Operations Room</button>
+          <button id="btn-settings" class="btn small" title="Settings">⚙</button>
         </div>
       </div>
       <div class="tac-shell">
@@ -203,6 +204,7 @@
         </div>
         <div id="order-hud" class="order-hud hidden" role="status">ORDER — awaiting orders</div>
         <div id="vehicle-interior" class="vehicle-interior hidden" aria-live="polite"></div>
+        <div id="radio-sub" class="radio-sub hidden" role="status"></div>
       </div>
       <div class="tac-foot">
         <div class="bars">
@@ -218,7 +220,7 @@
         <p class="hint">WASD / arrows move · hold <kbd>E</kbd> to work · <kbd>F</kbd> truck · <kbd>G</kbd> pilot the huge Atlas walker · <kbd>Q</kbd> pulse carbine (fictional, non-lethal: mouse aims, click/Space fires) · mud slows and bogs wheels — roads grip, Atlas legs bridge it. Patrols (◆) pause work nearby; disable them with pulses or let your squad screen.</p>
       </div>
     </div>
-    <div class="card"><h3>Radio log <span class="hint">(text alternative for every audio message)</span></h3><ul id="radio-log" class="radio"></ul></div>
+    <div class="card radio-card"><h3>Radio log <span class="hint">(text alternative for every audio message)</span></h3><ul id="radio-log" class="radio"></ul></div>
   </section>
 
   <!-- CHRONICLE -->

@@ -100,6 +100,13 @@ function radio(channel, text) {
   radioLog.unshift({ t: state.simMinutes, channel, text });
   if (radioLog.length > 40) radioLog.length = 40;
   renderRadio();
+  const sub = $("#radio-sub");
+  if (sub) {
+    sub.textContent = text;
+    sub.classList.toggle("hidden", !settings.subtitles);
+    clearTimeout(sub._hideT);
+    sub._hideT = setTimeout(() => sub.classList.add("hidden"), 6500);
+  }
   if (settings.audio) tone(channel === "command" ? 520 : 740, 0.05);
 }
 function renderRadio() {
@@ -119,6 +126,12 @@ function showView(v) {
   currentView = v;
   $$(".tab").forEach((t) => t.classList.toggle("active", t.dataset.view === v));
   $$("[data-panel]").forEach((p) => p.classList.toggle("active", p.dataset.panel === v));
+  syncPlayClass();
+}
+// Game-first fullscreen: tactical + any 3D mode hides all text chrome.
+function syncPlayClass() {
+  document.body.classList.toggle("in-tactical", currentView === "tactical");
+  document.body.classList.toggle("playing3d", currentView === "tactical" && mode3d !== "2d");
 }
 $$(".tab").forEach((b) => b.addEventListener("click", () => showView(b.dataset.view)));
 $$("[data-goto]").forEach((b) => b.addEventListener("click", () => showView(b.dataset.goto)));
@@ -1537,6 +1550,7 @@ async function cycleView3d() {
     btn.textContent = MODE3D_LABEL[next];
     tacStatus("2D tactical view. Same war, flatter map. Press V anytime.");
     radio("squad", "Back to the 2D tactical canvas — the simulation never changed, only the camera.");
+    syncPlayClass();
     return;
   }
   const w = await ensureWorld3d();
@@ -1553,8 +1567,10 @@ async function cycleView3d() {
     : "THIRD-PERSON — drag to orbit, wheel to zoom. Your soldier's gait, kit and wounds are simulated live. V cycles view.");
   radio("squad", next === "first" ? "Through your own eyes now. Gloves, sleeves, emitter — all yours." : "3D battlefield live. Same ground truth, modelled world.");
   tone(520, 0.08);
+  syncPlayClass();
 }
 $("#btn-view3d")?.addEventListener("click", () => { cycleView3d(); });
+$("#btn-settings")?.addEventListener("click", () => showView("settings"));
 
 function canvasPoint(e) {
   const rect = canvas.getBoundingClientRect();
@@ -1732,15 +1748,11 @@ if (state.outcome) {
     keep rebuilding, or begin the next operation on the same map.</p>${briefingHTML()}`,
     "Begin next operation", startNextOperation);
 } else if (awayHours >= 1 && awayEvents.length) {
-  const items = awayEvents.slice(-8).map((t) => `<li>${esc(t)}</li>`).join("");
-  showModal(`While you were away — ${awayHours} sim-hour(s) passed`, `
-    <p>The world kept moving without you: weather shifted, supplies were spent and shared along routes, formations acted, and the frontline drifted gradually.</p>
-    <ul>${items}</ul>
-    <p>Your repairs, squad and service record are exactly as you left them. Nothing here required you to stay online.</p>`,
-    state.assignments[0] ? "Deploy to recommended assignment" : null,
-    () => state.assignments[0] && deployAssignment(state.assignments[0].id));
+  // Game-first: one radio line instead of a text wall; full record lives in HQ chronicle.
+  radio("command", `While you were away (${awayHours} sim-hour(s)): ${awayEvents[awayEvents.length - 1] || "the line held."} Straight back to work — deploying you now.`);
+  if (state.player.status === "active" && state.assignments[0]) deployAssignment(state.assignments[0].id);
 } else if (freshInstall) {
-  showModal("Welcome to Operation Lantern Bridge", briefingHTML(),
-    "Deploy to your first assignment", () => state.assignments[0] && deployAssignment(state.assignments[0].id));
+  // Game-first boot: straight onto the ground in 3D. HQ/briefing is one button away in the HUD.
+  if (state.player.status === "active" && state.assignments[0]) deployAssignment(state.assignments[0].id);
 }
 save();
