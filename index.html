@@ -86,6 +86,19 @@
       </div>
     </div>
     <div class="card">
+      <h2>Chain of command — your place in it</h2>
+      <div id="command-info"></div>
+      <ol id="orders-list" class="orders"></ol>
+      <div class="row">
+        <button id="btn-accept-order" class="btn small primary">Accept top order</button>
+        <button id="btn-priority" class="btn small">Issue support priority</button>
+        <button id="btn-isr" class="btn small">Request ISR pass</button>
+        <button id="btn-lift" class="btn small">Request transport lift</button>
+        <button id="btn-summit" class="btn small">Convene summit (general staff)</button>
+      </div>
+      <p class="hint">Orders are timestamped in the Chronicle with their source. If you log off, the duty officer (AI command) covers your desk — formations keep moving and the record says so.</p>
+    </div>
+    <div class="card">
       <h2>Latest from the wire</h2>
       <ul id="wire" class="wire"></ul>
       <button class="btn small" data-goto="chronicle">Open the full War Chronicle</button>
@@ -186,6 +199,7 @@
             <button id="btn-truck" class="btn">Truck</button>
           </div>
         </div>
+        <div id="vehicle-interior" class="vehicle-interior hidden" aria-live="polite"></div>
       </div>
       <div class="tac-foot">
         <div class="bars">
@@ -197,6 +211,7 @@
           <button id="btn-weapon" class="btn small">Pulse carbine (Q)</button>
           <span id="tac-status" class="tac-status" role="status">Not deployed.</span>
         </div>
+        <div id="loadout-row" class="row" aria-label="Infantry loadout"></div>
         <p class="hint">WASD / arrows move · hold <kbd>E</kbd> to work · <kbd>F</kbd> truck · <kbd>G</kbd> pilot the huge Atlas walker · <kbd>Q</kbd> pulse carbine (fictional, non-lethal: mouse aims, click/Space fires) · mud slows and bogs wheels — roads grip, Atlas legs bridge it. Patrols (◆) pause work nearby; disable them with pulses or let your squad screen.</p>
       </div>
     </div>
@@ -223,6 +238,7 @@
       <div class="card">
         <h2>Service record</h2>
         <p id="rank-line" class="rank"></p>
+        <div id="career-panel"></div>
         <div id="stats-grid" class="stats-grid"></div>
         <p class="hint">Measured beyond eliminations: transport, repairs, medical aid, recon, relay work, civilian support and teamwork — the work the world actually keeps.</p>
       </div>

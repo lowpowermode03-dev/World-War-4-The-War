@@ -99,3 +99,50 @@ Run the tests:
 ```bash
 npm test
 ```
+
+
+## v0.3 — Soldier-first service: equipment, chain of command, career
+
+You are one soldier in a world-spanning war, not the general staff. Other
+players (and AI stand-ins) hold command above you; when they log off, the
+duty staff covers their desk and the Chronicle says so.
+
+- **World equipment catalog** (`src/equipment.js`): 53 vehicle-family
+  archetypes — MBTs, IFVs, APCs, fighters, strategic bomber, attack and
+  transport helicopters, drones, destroyers, submarines, artillery,
+  air-defence, transport aircraft, logistics/engineer vehicles — with
+  abstract 0–100 simulation indices only (no real specifications). Every one
+  of the 197 countries gets a deterministic fictional inventory profile;
+  the ten majors have hand-authored fleets. Inspect any country in the
+  Global Crisis tab to see its inventory.
+- **Chain of command**: timestamped orders with their source, an
+  "Accept top order" flow, and rank/qualification-gated command actions —
+  officer support priorities, ISR passes (Recon/Communications), transport
+  lifts (Logistics), general-staff summits. Commanders above you are
+  named; AI coverage is explicit when they are away.
+- **Persistent career**: Recruit → General (18 ranks). Promotion boards
+  weigh career score, lifetime missions, teamwork, reliability on accepted
+  orders, leadership, medals, qualifications and *available vacancies* —
+  there is no kill stat anywhere in the game, so rank cannot be ground.
+  Ten specializations (Infantry → Military Police) gate equipment and
+  duties: marksman rifle & optics (Recon), APC/tank operation and the
+  anti-armour launcher (Armour/Engineering), helicopter seat (Aviation),
+  fast repairs (Engineering), transport lifts (Logistics)…
+- **Vehicles with interiors**: APC, tank and helicopter join the truck and
+  Atlas walker as enterable vehicles (F). Driver/gunner/commander stations
+  do different things; hull, pulse-cell ammunition and launcher loads are
+  tracked; knocked-out vehicles are repaired on foot (hold E), ammo reloads
+  at HQ, storms slow helicopters, tanks shrug off mud that bogs wheels.
+- **Infantry loadout**: six fictional pulse weapons (keys 1–6) — sidearm,
+  assault rifle, marksman rifle, suppressive gun, scatter gun, anti-armour
+  launcher — plus night vision (N) and thermal sight (T) rendering.
+- **Wounds, evacuation, death**: hostile pulse fire and siege platforms can
+  wound you. Below critical health you are evacuated (or captured and
+  exchanged — POW flow), recovering over sim-hours while the world moves on.
+  Refuse evacuation and keep fighting if you dare: if you die, the rank
+  resets for your replacement but your memorial record, decorations and
+  lifetime missions stay in the Service Record forever.
+- **Service Record** shows rank, unit, time served, missions, reliability,
+  leadership, difficult-condition service, wounds/deaths, clean-or-not
+  disciplinary standing, promotion history, medals, qualifications, and
+  your memorial record.

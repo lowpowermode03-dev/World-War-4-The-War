@@ -3,9 +3,12 @@ import {
   regionById, globalObjectives, formatClock, phaseName, servicesAvg, suppliesAvg,
   ROLES, TASK_TYPES, THEATERS, ROUTES, RANK_LADDER, rankFor, unlockedCosmetics, OP_NAME,
   initWorld, MAJORS, STANCES, SCENARIO_BEATS, postureName, globalPosture, involvedCount, countryById, applyDiplomacyAction, resolveIncident,
+  ensureCareer, RANKS, SPECIALIZATIONS, MEDALS, promotionPreview, requestPromotion, applyTraining, setSpecialization, transferUnit,
+  acceptAssignment, recordAction, commandAction, authorityFor, rankOf, checkRecovery, woundPlayer, refuseEvacuation, careerScore,
 } from "./sim.js";
 import { sampleMud, tractionAt, stepVehicle, stepPulse } from "./physics.js";
 import { GpuParticles } from "./webgpu.js";
+import { WEAPONS, WEAPON_BY_ID, VEHICLE_BY_ID } from "./equipment.js";
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 const clamp = (v, a = 0, b = 100) => Math.max(a, Math.min(b, v));
@@ -62,6 +65,7 @@ try {
 } catch (e) { state = null; }
 if (!state || state.version !== 1 || !Array.isArray(state.regions)) { state = createCampaign(); freshInstall = true; }
 if (state && !state.world) initWorld(state);
+if (state) { ensureCareer(state); checkRecovery(state); }
 state.lastSeenAt = Date.now();
 
 function save() {
@@ -107,6 +111,7 @@ function renderRadio() {
 // ---------------- views ----------------
 let currentView = "ops";
 function showView(v) {
+  if (tac?.finished && v !== "tactical") tac = null;
   currentView = v;
   $$(".tab").forEach((t) => t.classList.toggle("active", t.dataset.view === v));
   $$("[data-panel]").forEach((p) => p.classList.toggle("active", p.dataset.panel === v));
@@ -157,7 +162,7 @@ function renderHeader() {
   $("#clock").textContent = `${formatClock(state)} · ${state.outcome ? "Recovery" : ""}`;
   $("#phase").textContent = phaseName(state);
   const role = ROLES[state.player.role];
-  $("#chip-text").textContent = `${state.player.callsign} · ${role ? role.name : state.player.role}`;
+  $("#chip-text").textContent = `${state.player.callsign} · ${role ? role.name : state.player.role}${state.player.status && state.player.status !== "active" ? " · " + state.player.status.toUpperCase() : ""}`;
   $("#chip-dot").style.background = state.player.cosmetics.accent || "#d7a441";
   $("#tab-region").textContent = regionById(state, selectedRegionId)?.name || "—";
   $("#objectives").innerHTML = globalObjectives(state).map((o) => `
@@ -196,6 +201,36 @@ function characterLines() {
     if (phase === 1 && s.name === "Tomas Rehl") line = "A repaired street is a sentence people can read. They notice. They always notice.";
     return `<div class="character"><b>${esc(s.name)} — ${esc(ROLES[s.role]?.name || s.role)}</b>${esc(line)}</div>`;
   }).join("");
+}
+
+
+function renderCommand() {
+  ensureCareer(state); checkRecovery(state);
+  const c = state.player.career, auth = authorityFor(state);
+  const prev = promotionPreview(state);
+  const recovering = state.player.status !== "active";
+  const hrs = recovering ? Math.max(0, Math.round((c.recoveringUntil - state.simMinutes) / 60)) : 0;
+  const youAreCommander = auth.canCommandFront;
+  $("#command-info").innerHTML = `
+    ${recovering ? `<p style="color:var(--amber)"><b>Status: ${state.player.status.toUpperCase()}</b> — return to duty in ~${hrs} sim-hour(s). The duty staff (AI command) covers your desk meanwhile.</p>` : ""}
+    <div class="stat-rows">
+      <span class="sr"><span>Your rank</span><b>${esc(auth.rank)} — ${esc(auth.label)}</b></span>
+      <span class="sr"><span>Unit</span><b>${esc(c.unit)}</b></span>
+      <span class="sr"><span>Primary specialization</span><b>${esc(SPECIALIZATIONS.find((x) => x.id === c.specialization)?.name || c.specialization)}</b></span>
+      <span class="sr"><span>Next promotion</span><span>${prev.next ? `${esc(prev.next)} — ${prev.eligible ? "eligible: request a board" : prev.missing.length + " requirement(s) open"}` : "Maximum rank"}</span></span>
+      <span class="sr"><span>Commander above you</span><span>${youAreCommander ? "You (general staff)" : "Sgt. Mara Venn — Lantern Task Force (AI-covered when she logs off)"}</span></span>
+      <span class="sr"><span>Health</span><b>${Math.round(state.player.health)}%</b></span>
+    </div>`;
+  const top = state.assignments[0];
+  const obj = globalObjectives(state).find((o) => o.current < o.target);
+  $("#orders-list").innerHTML = `
+    ${top ? `<li><b>Order:</b> ${esc(top.title)} <span class="hint">— issued by Sgt. Venn, ${fmtT(state.simMinutes)} · urgency ${top.urgency}. How you carry it out is your call.</span></li>` : ""}
+    ${obj ? `<li><b>Operation objective:</b> ${esc(obj.title)} (${obj.current}/${obj.target}) <span class="hint">— theatre staff, standing order</span></li>` : ""}`;
+  const setBtn = (id, enabled, title) => { const b = $(id); if (b) { b.disabled = !enabled; b.title = title || ""; } };
+  setBtn("#btn-priority", auth.canCommandPlatoon, "Requires commissioned officer (Second Lieutenant+) — affect the selected map region");
+  setBtn("#btn-summit", auth.canCommandFront, "Requires general officer rank");
+  setBtn("#btn-isr", c.qualifications.includes("communications") || c.qualifications.includes("recon") || auth.canCommandPlatoon, "Requires Communications or Recon qualification");
+  setBtn("#btn-lift", c.qualifications.includes("logistics") || auth.canCommandPlatoon, "Requires Logistics qualification");
 }
 
 function renderOps() {
@@ -467,6 +502,9 @@ function renderCountryInspector() {
       <div class="stat-rows">${barHTML(c.nuclear.deterrent, "Deterrent index")}${barHTML((6 - c.nuclear.posture) * 20, `Alert posture ${c.nuclear.posture} — ${esc(postureName(c.nuclear.posture))}`)}</div>
       <p class="hint">${esc(c.nuclear.doctrine)} · ${esc(c.nuclear.authority)}. Prevention and communication are the mechanics that matter here.</p>`
       : `<p class="hint">Not a nuclear-armed state in this simulation.</p>`}
+    <h3>Fictional equipment inventory</h3>
+    <p>${(c.equipment || []).map((id) => VEHICLE_BY_ID[id] ? `<span class="tag" title="${esc(VEHICLE_BY_ID[id].kind)} — armour ${VEHICLE_BY_ID[id].armor}, mobility ${VEHICLE_BY_ID[id].mobility}">${esc(VEHICLE_BY_ID[id].name)}</span>` : "").join("") || '<span class="hint">Light inventory.</span>'}</p>
+    <p class="hint">Representative families fielded in this simulation (abstract indices, not real specifications).</p>
     <h3>Relations to the major factions</h3>
     <div class="stat-rows">${["india", "bangladesh", "china", "israel", "iran"].map((m) => `<span class="sr"><span>${esc(countryById(state, m)?.name || m)}</span><span>${relBar(c.relations[m])} ${Math.round(c.relations[m])}</span></span>`).join("")}</div>
     <h3>Your diplomacy</h3>
@@ -495,10 +533,68 @@ function renderChronicle() {
     : `<li class="hint">None yet. Finished operations are archived here permanently — history is not reset when a new operation begins.</li>`;
 }
 
+
+function renderCareerPanel() {
+  ensureCareer(state);
+  const pl = state.player, c = pl.career, prev = promotionPreview(state);
+  const serviceH = Math.max(0, Math.round((state.simMinutes - c.enlistedSim) / 60));
+  const reliability = c.ordersAccepted ? Math.round((c.ordersCompleted / Math.max(1, c.ordersAccepted)) * 100) : 100;
+  $("#rank-line").innerHTML = `Rank: <b>${esc(RANKS[c.rankIndex])}</b> · ${esc(c.unit)} · ${esc(pl.callsign)}`;
+  $("#career-panel").innerHTML = `
+    <div class="stat-rows" style="margin:.4rem 0">
+      <span class="sr"><span>Time served (this campaign)</span><b>${serviceH} sim-hours · ${pl.stats.sessions || 1} session(s)</b></span>
+      <span class="sr"><span>Missions completed (lifetime)</span><b>${c.totalMissions}</b></span>
+      <span class="sr"><span>Orders reliability</span><b>${c.ordersCompleted}/${c.ordersAccepted} (${reliability}%)</b></span>
+      <span class="sr"><span>Leadership actions</span><b>${c.leadership}</b></span>
+      <span class="sr"><span>Difficult conditions</span><b>${c.difficult}</b></span>
+      <span class="sr"><span>Wounds / deaths in service</span><b>${c.wounds} / ${c.deaths}</b></span>
+      <span class="sr"><span>Health / status</span><b>${Math.round(pl.health)}% · ${esc(pl.status)}</b></span>
+      <span class="sr"><span>Disciplinary record</span><b>${c.disciplinary || 0} entries — ${c.disciplinary ? "see Chronicle" : "clean"}</b></span>
+    </div>
+    <h3>Promotion to ${prev.next ? esc(prev.next) : "— (maximum rank)"}</h3>
+    ${prev.next ? prev.requirements.map((r) => `<div class="career-req"><span class="${r.met ? "ok" : "no"}">${r.met ? "✓" : "○"} ${esc(r.label)}</span><b>${r.have} / ${r.need}</b></div>`).join("")
+      + `<p class="hint">Career score ${careerScore(state)} · boards also check vacancies and reliability. Kills are not tracked and never buy rank.</p>`
+      : `<p class="hint">Maximum rank reached.</p>`}
+    <div class="row">
+      <button id="btn-promotion" class="btn small primary" ${prev.next && prev.eligible ? "" : "disabled"}>Request promotion board</button>
+      <button id="btn-transfer" class="btn small">Request transfer</button>
+    </div>
+    <h3>Medals &amp; commendations</h3>
+    <p>${MEDALS.filter((m) => c.medals.includes(m.id)).map((m) => `<span class="medal-chip" title="${esc(m.desc)}">🎖 ${esc(m.name)}</span>`).join("") || '<span class="hint">None yet — decorations are earned in service, below.</span>'}</p>
+    <h3>Specializations &amp; qualifications</h3>
+    ${SPECIALIZATIONS.map((sp) => {
+      const qualified = c.qualifications.includes(sp.id);
+      const primary = c.specialization === sp.id;
+      return `<div class="spec-row"><span><b>${esc(sp.name)}</b> ${qualified ? '<span class="tag">Qualified</span>' : ""} ${primary ? '<span class="tag">Primary</span>' : ""}<br><span class="hint">${esc(sp.desc)} Unlocks: ${esc(sp.unlocks)}${qualified ? "" : ` · Course needs: ${esc(sp.requires.label)}`}</span></span>
+      <span style="white-space:nowrap">${primary ? "" : `<button class="btn small" data-spec-primary="${sp.id}">Set primary</button>`}
+      ${qualified ? "" : `<button class="btn small" data-spec-train="${sp.id}">Apply for course</button>`}</span></div>`;
+    }).join("")}
+    <h3>Promotion history</h3>
+    ${c.promotions.length ? `<ul class="wire">${c.promotions.map((x) => `<li><b>${esc(x.rank)}</b> <span class="w-meta">${fmtT(x.sim)}</span></li>`).join("")}</ul>` : '<p class="hint">No promotions yet. The first board is Private — one finished assignment and a career score of 5.</p>'}
+    ${c.memorials.length ? `<h3>Memorial record</h3><ul class="wire">${c.memorials.map((m) => `<li>${esc(m.name)} — ${esc(m.rank)} · ${m.missions} missions · ${fmtT(m.sim)} <span class="w-meta">killed in service; record preserved</span></li>`).join("")}</ul>` : ""}`;
+  $("#btn-promotion")?.addEventListener("click", () => {
+    const r = requestPromotion(state);
+    if (!r.ok) { showModal("Promotion board", `<p>${esc(r.error)}</p>`); return; }
+    // Sergeant: a fourth soldier joins your squad under your orders.
+    if (state.player.career.rankIndex === 4 && state.squad.length < 4 && !state.squad.some((x) => x.name.includes("Whitlock"))) {
+      state.squad.push({ name: "Pfc. Dana Whitlock", role: "recon", note: "Newest rifle in your squad — you signed for her training.", cohesion: 70, status: "Ready" });
+      r.summary += " Pfc. Whitlock joins your squad under your leadership.";
+    }
+    save(); renderAll(); radio("command", r.summary); tone(760, 0.12);
+    showModal("Promotion approved", `<p>${esc(r.summary)}</p>`);
+  });
+  $("#btn-transfer")?.addEventListener("click", () => { const r = transferUnit(state); save(); renderAll(); radio("command", r.summary); });
+  $$("[data-spec-primary]").forEach((b) => b.addEventListener("click", () => { const r = setSpecialization(state, b.dataset.specPrimary); if (r.ok) { save(); renderAll(); radio("squad", r.summary); } }));
+  $$("[data-spec-train]").forEach((b) => b.addEventListener("click", () => {
+    const r = applyTraining(state, b.dataset.specTrain);
+    if (!r.ok) { showModal("Course application", `<p>${esc(r.error)}</p>`); return; }
+    save(); renderAll(); radio("command", r.summary); tone(700, 0.1);
+    showModal("Qualified", `<p>${esc(r.summary)}</p><p class="hint">Equipment and orders tied to this qualification are now available. Licences are career-long.</p>`);
+  }));
+}
+
 function renderRecord() {
-  const rank = rankFor(state.player.stats.tasksCompleted);
-  const next = RANK_LADDER.find(([n]) => n > state.player.stats.tasksCompleted);
-  $("#rank-line").innerHTML = `Rank: <b>${esc(rank)}</b> · ${state.player.stats.tasksCompleted} tasks completed${next ? ` · next rank at ${next[0]} tasks` : " · senior-most rank earned"}`;
+  renderCareerPanel();
   const labels = { tasksCompleted: "Tasks completed", deliveries: "Deliveries", repairs: "Repairs", medicalAid: "Medical aid", recon: "Surveys", relayWork: "Relay work", civilianSupport: "Civilian support", routesSecured: "Routes secured", patrolsDisabled: "Patrols disabled (pulse)", teamwork: "Teamwork", diplomacy: "Diplomacy actions", sessions: "Sessions" };
   $("#stats-grid").innerHTML = Object.entries(labels).map(([k, v]) => `<div class="stat-box"><b>${state.player.stats[k] || 0}</b>${v}</div>`).join("");
   const un = unlockedCosmetics(state);
@@ -518,7 +614,7 @@ function renderRecord() {
   }));
 }
 
-function renderAll() { renderHeader(); renderOps(); renderMap(); renderInspector(); renderGlobal(); renderChronicle(); renderRecord(); updateTacHud(); }
+function renderAll() { renderHeader(); renderCommand(); renderOps(); renderMap(); renderInspector(); renderGlobal(); renderChronicle(); renderRecord(); updateTacHud(); }
 
 // ---------------- tactical layer ----------------
 const canvas = $("#tac-canvas"), ctx = canvas.getContext("2d");
@@ -536,8 +632,16 @@ function seededRand(seedStr) {
   return () => { h = Math.imul(h ^ (h >>> 13), 0x5bd1e995); return ((h >>> 8) % 10000) / 10000; };
 }
 function deployAssignment(assignmentId) {
+  ensureCareer(state); checkRecovery(state);
+  if (state.player.status !== "active") {
+    const hrs = Math.max(0, Math.round((state.player.career.recoveringUntil - state.simMinutes) / 60));
+    showModal(state.player.status === "pow" ? "Prisoner-exchange process — off the line" : "In the field hospital — off the line",
+      `<p>${state.player.status === "pow" ? "You were wounded and captured. Under the simulated exchange process you return to duty in about " + hrs + " sim-hour(s). Your rank, record and unit are intact — captivity is part of a soldier's career, not the end of it." : "Wounded and evacuated. You return to duty in about " + hrs + " sim-hour(s). Meanwhile the Operations Room, diplomacy and the chronicle stay open."}</p>`);
+    return;
+  }
   const a = state.assignments.find((x) => x.id === assignmentId);
   if (!a) return;
+  acceptAssignment(state, a.id);
   selectedRegionId = a.regionId;
   const r = regionById(state, a.regionId);
   const rnd = seededRand(r.id + a.type);
@@ -561,16 +665,22 @@ function deployAssignment(assignmentId) {
     wx: 60 + rnd() * 840, wy: 60 + rnd() * 420, ph: rnd() * 6.28, i,
   }));
   const patrols = Array.from({ length: 2 }, (_, i) => ({
-    x: 120 + i * 380, y: 120 + i * 200, ax: 120 + rnd() * 300, ay: 100 + rnd() * 200, bx: 560 + rnd() * 300, by: 300 + rnd() * 180, t: rnd(), dir: 1, disabledUntil: 0,
+    x: 120 + i * 380, y: 120 + i * 200, ax: 120 + rnd() * 300, ay: 100 + rnd() * 200, bx: 560 + rnd() * 300, by: 300 + rnd() * 180, t: rnd(), dir: 1, disabledUntil: 0, hp: 2,
   }));
   tac = {
     assignment: a, region: r, buildings, points: pts, civs, patrols,
     player: { x: 70, y: 460, vx: 0, vy: 0, angle: 0, inTruck: false },
-    truck: { x: 150, y: 440, vx: 0, vy: 0, angle: 0, bogged: 0 },
+    truck: { x: 150, y: 440, vx: 0, vy: 0, angle: 0, bogged: 0, hp: 100, maxHp: 100, ammo: null, disabled: false, repair: 0, name: "HEMTT-class Truck" },
     mates: state.squad.map((s, i) => ({ name: s.name, role: s.role, x: 40 + i * 26, y: 480 - i * 8, hx: 40 + i * 26, hy: 480 - i * 8 })),
     holdPos: null, particles: Array.from({ length: 70 }, () => ({ x: Math.random() * 960, y: Math.random() * 540, s: 0.5 + Math.random() })),
     done: false, time: 0, mudBase, mudPatches, pulses: [], splats: [], weapon: "tool", heat: 0, overheated: false, lastShot: 0,
-    atlas: { x: 865, y: 118, vx: 0, vy: 0, angle: 2.6, bogged: 0, piloted: false },
+    atlas: { x: 865, y: 118, vx: 0, vy: 0, angle: 2.6, bogged: 0, piloted: false, hp: 180, maxHp: 180, ammo: 120, maxAmmo: 120, disabled: false, repair: 0, name: "Atlas-class Hauler" },
+    motor: {
+      apc: { x: 270, y: 420, vx: 0, vy: 0, angle: 0, bogged: 0, hp: 110, maxHp: 110, ammo: 70, maxAmmo: 70, disabled: false, repair: 0, kind: "apc", name: "Stryker-class APC" },
+      tank: { x: 410, y: 150, vx: 0, vy: 0, angle: 1.2, bogged: 0, hp: 150, maxHp: 150, ammo: 28, maxAmmo: 28, disabled: false, repair: 0, kind: "tank", name: "Leopard 2-class MBT" },
+      heli: { x: 770, y: 425, vx: 0, vy: 0, angle: -0.4, bogged: 0, hp: 95, maxHp: 95, ammo: 90, maxAmmo: 90, disabled: false, repair: 0, kind: "heli", name: "Apache-class Helicopter" },
+    },
+    inVehicle: null, station: "driver", weaponId: "assault", rockets: 6, nightVision: false, thermal: false, siegeFireTimer: 3,
     siegeNodes: [3, 3, 3], siegeDisabledUntil: 0, siegeWasDisabled: false, siegeHitFlash: 0,
   };
   squadMode = "follow";
@@ -591,12 +701,51 @@ function deployAssignment(assignmentId) {
 }
 function pointsDone() { return tac ? tac.points.filter((p) => p.done).length : 0; }
 function updateTacHud() {
+    const info = currentVehicle();
+    const panel = $("#vehicle-interior");
+    if (panel) {
+      if (!info || tac.finished) { panel.classList.add("hidden"); }
+      else {
+        panel.classList.remove("hidden");
+        const v = info.v, kind = info.kind;
+        const cell = v.ammo === null || v.ammo === undefined ? "—" : Math.round(v.ammo);
+        const maxA = v.maxAmmo || "—";
+        const canGun = kind !== "truck";
+        if (tac._vehKey !== kind + v.hp + cell + tac.station) {
+          tac._vehKey = kind + v.hp + cell + tac.station;
+          panel.innerHTML = `
+            <h3>🚜 ${esc(v.name)}</h3>
+            <div style="font-size:.8rem;color:#9fb0c3">Crew station:
+              <button class="btn small ${tac.station === "driver" ? "primary" : ""}" data-station="driver">Driver</button>
+              ${canGun ? '<button class="btn small ' + (tac.station === "gunner" ? "primary" : "") + '" data-station="gunner">Gunner</button>' : ""}
+              <button class="btn small ${tac.station === "commander" ? "primary" : ""}" data-station="commander">Commander</button>
+            </div>
+            <div style="font-size:.82rem;margin-top:.35rem">
+              Hull ${Math.round(v.hp ?? 100)}/${v.maxHp || 100} · Pulse cells ${cell}/${maxA}${kind === "tank" ? " · Launcher rounds " + tac.rockets : ""}<br>
+              <span style="color:#9fb0c3">${tac.station === "driver" ? "Driving: full speed. WASD moves." : tac.station === "gunner" ? "Gunner: mouse aims the turret; heat builds slower. Half speed." : "Commander: half speed, but your squad follows you and orders echo louder; leadership grows."}</span><br>
+              <span style="color:#9fb0c3">Ammo reloads beside HQ (bottom-left). Knocked-out vehicles are repaired on foot with E.</span>
+            </div>`;
+          panel.querySelectorAll("[data-station]").forEach((b) => b.addEventListener("click", () => {
+            const st = b.dataset.station;
+            if (!tac) return;
+            if (st === "gunner" && currentVehicle()?.kind === "truck") { tacStatus("The truck has no turret — driver or commander only."); return; }
+            tac.station = st; tac._vehKey = "";
+            if (st === "commander") { recordAction(state, "leadership"); radio("squad", "Vehicle commander has the conn. Following your lead."); }
+            else if (st === "gunner") tacStatus("Gunner station: turret tracks the mouse; heat penalty reduced.");
+            else tacStatus("Driver station: full speed.");
+            updateTacHud();
+          }));
+        }
+      }
+    }
+
   $("#fatigue-bar").style.width = `${Math.round(state.player.fatigue)}%`;
   if (!tac) return;
   $("#points-done").textContent = `${pointsDone()} / ${tac.assignment.points}`;
+  renderLoadout();
   const heatEl = $("#heat-bar i"); if (heatEl) heatEl.style.width = `${Math.round(tac.heat)}%`;
   const wm = $("#weapon-mode");
-  if (wm) wm.textContent = tac.weapon === "pulse" ? (tac.overheated ? "Pulse carbine — OVERHEATED" : "Pulse carbine ready") : tac.atlas.piloted ? "Atlas hauler — piloted" : "Tool mode";
+  if (wm) wm.textContent = tac.weapon === "pulse" ? `${WEAPON_BY_ID[tac.weaponId]?.name || "Pulse carbine"}${tac.overheated ? " — OVERHEATED" : ""}` : tac.atlas.piloted ? "Atlas hauler — piloted" : "Tool mode";
   const ms = $("#mud-status");
   if (ms && tac.mudPatches) {
     const src = tac.atlas.piloted ? tac.atlas : tac.player;
@@ -643,7 +792,7 @@ function surfaceAt(x, y) {
 }
 function sourcePos() {
   if (!tac) return tac?.player;
-  return tac.atlas.piloted ? tac.atlas : tac.player.inTruck ? tac.truck : tac.player;
+  return tac.atlas.piloted ? tac.atlas : tac.player.inVehicle ? tac.motor[tac.player.inVehicle] : tac.player.inTruck ? tac.truck : tac.player;
 }
 function siegePos() {
   if (!tac || tac.time < 14) return null;
@@ -676,7 +825,7 @@ function toggleAtlas() {
     radio("squad", "Atlas walker parked. Legs folded, cargo secure."); updateTacHud(); return;
   }
   if (Math.hypot(A.x - p.x, A.y - p.y) < 120) {
-    A.piloted = true; p.inTruck = false;
+    A.piloted = true; p.inTruck = false; p.inVehicle = null;
     radio("squad", "Atlas-class hauler walking. Four legs, enormous engine, zero interest in mud. Work radius is huge from up here — and the mounted emitter is live (Q).");
     tone(220, 0.12); updateTacHud();
   } else tacStatus("Get close to the Atlas walker (top-right) and press G to pilot it.");
@@ -685,22 +834,36 @@ function aimAngleFrom(sx, sy) {
   if (mousePos) return Math.atan2(mousePos.y - sy, mousePos.x - sx);
   const p = tac.player;
   if (tac.atlas.piloted) return tac.atlas.angle;
+  if (p.inVehicle && tac.motor[p.inVehicle]) return tac.motor[p.inVehicle].angle;
   if (p.inTruck) return tac.truck.angle;
   return p.angle;
 }
 function firePulse() {
-  if (!tac || tac.weapon !== "pulse") return;
+  if (!tac || tac.finished || tac.weapon !== "pulse") return;
+  const def = WEAPON_BY_ID[tac.weaponId] || WEAPON_BY_ID.assault;
+  if (!weaponUnlocked(def)) { tacStatus(`${def.name} is not qualified — train for it in your Service Record.`); return; }
   if (tac.overheated) { tacStatus("Emitter overheated — let it cool."); return; }
-  if (tac.time - tac.lastShot < 0.12) return;
+  if (tac.time - tac.lastShot < def.rate) return;
+  const info = currentVehicle(), veh = info?.v;
+  if (def.id === "antitank") {
+    if (tac.rockets <= 0) { tacStatus("Launcher empty — restock at HQ (bottom-left)."); return; }
+    tac.rockets -= 1;
+  } else if (veh && veh.ammo !== null && veh.ammo !== undefined && def.id !== "pistol") {
+    if (veh.ammo <= 0) { tacStatus(`${veh.name} pulse cells dry — park by HQ/support to reload.`); return; }
+    veh.ammo -= 1;
+  }
   tac.lastShot = tac.time;
-  tac.heat = Math.min(100, tac.heat + 9);
+  tac.heat = Math.min(100, tac.heat + def.heat * (tac.station === "gunner" && info ? 0.7 : 1));
   if (tac.heat >= 100) { tac.overheated = true; radio("squad", "Emitter overheated. Cooling — ease off the trigger."); }
   const src = sourcePos();
   const a = aimAngleFrom(src.x, src.y);
-  const mx = src.x + Math.cos(a) * 30, my = src.y + Math.sin(a) * 30;
-  tac.pulses.push({ x: mx, y: my, vx: Math.cos(a) * 640, vy: Math.sin(a) * 640, life: 1.3 });
-  if (gpu.ready) gpu.burst(mx, my);
-  tone(1150, 0.04);
+  for (let pi = 0; pi < def.pellets; pi++) {
+    const spread = def.pellets > 1 ? (pi - (def.pellets - 1) / 2) * 0.11 : 0;
+    const ang = a + spread;
+    tac.pulses.push({ x: src.x + Math.cos(ang) * 30, y: src.y + Math.sin(ang) * 30, vx: Math.cos(ang) * def.speed, vy: Math.sin(ang) * def.speed, life: def.life, damage: def.damage, hostile: false });
+  }
+  if (gpu.ready) gpu.burst(src.x + Math.cos(a) * 34, src.y + Math.sin(a) * 34);
+  tone(def.id === "antitank" ? 300 : def.id === "marksman" ? 700 : 1150, 0.04);
   updateTacHud();
 }
 
@@ -712,13 +875,18 @@ function updateTactical(dt) {
   const len = Math.hypot(ix, iy); if (len > 1) { ix /= len; iy /= len; }
   const tired = state.player.fatigue / 100;
   const piloted = tac.atlas.piloted;
-  const veh = piloted ? tac.atlas : p.inTruck ? tac.truck : null;
+  const veh = piloted ? tac.atlas : p.inVehicle ? tac.motor[p.inVehicle] : p.inTruck ? tac.truck : null;
+  const vehKind = piloted ? "atlas" : p.inVehicle || (p.inTruck ? "truck" : null);
   sprayTimer -= dt;
   if (veh) {
     // Vehicle drive on the shared mud-physics model (src/physics.js).
     const surf = surfaceAt(veh.x, veh.y);
-    stepVehicle(veh, { x: ix, y: iy }, dt, { maxSpeed: piloted ? 140 : 330, mudDepth: surf.mud, onRoad: surf.road, atlasMode: piloted });
-    const mgn = piloted ? 52 : 22;
+    if (!veh.disabled) {
+      const baseSpeed = ({ atlas: 140, truck: 330, apc: 285, tank: 165, heli: 430 }[vehKind] || 300)
+        * (tac.station === "driver" ? 1.08 : 1) * (vehKind === "heli" && r.weather === "Storm" ? 0.8 : 1);
+      stepVehicle(veh, { x: ix, y: iy }, dt, { maxSpeed: baseSpeed, mudDepth: vehKind === "heli" ? 0 : vehKind === "tank" ? surf.mud * 0.55 : surf.mud, onRoad: surf.road, atlasMode: piloted });
+    } else { veh.vx *= 0.8; veh.vy *= 0.8; veh.x += veh.vx * dt; veh.y += veh.vy * dt; }
+    const mgn = piloted ? 52 : vehKind === "heli" ? 30 : vehKind === "tank" ? 38 : vehKind === "apc" ? 28 : 22;
     veh.x = clamp(veh.x, mgn, 960 - mgn); veh.y = clamp(veh.y, mgn, 540 - mgn);
     p.x = veh.x; p.y = veh.y; p.vx = veh.vx; p.vy = veh.vy; p.angle = veh.angle;
     if (len > 0.1) p.angle = veh.angle;
@@ -753,8 +921,9 @@ function updateTactical(dt) {
   }
   // Building collision (soft push-out). Atlas is wide; feet are narrow.
   {
-    const rad = piloted ? 46 : p.inTruck ? 20 : 12;
-    for (const b of tac.buildings) {
+    const rad = piloted ? 46 : vehKind === "tank" ? 34 : vehKind === "apc" ? 24 : p.inTruck ? 20 : 12;
+    const flyOver = vehKind === "heli";
+    for (const b of flyOver ? [] : tac.buildings) {
       if (p.x > b.x - rad && p.x < b.x + b.w + rad && p.y > b.y - rad && p.y < b.y + b.h + rad) {
         const dxl = Math.abs(p.x - (b.x - rad)), dxr = Math.abs(p.x - (b.x + b.w + rad));
         const dyt = Math.abs(p.y - (b.y - rad)), dyb = Math.abs(p.y - (b.y + b.h + rad));
@@ -797,33 +966,43 @@ function updateTactical(dt) {
       const pu = tac.pulses[i];
       stepPulse(pu, dt);
       let dead = pu.life <= 0 || pu.x < -20 || pu.x > 980 || pu.y < -20 || pu.y > 560;
-      if (!dead && tac.buildings.some((b) => pu.x > b.x && pu.x < b.x + b.w && pu.y > b.y && pu.y < b.y + b.h)) {
+      if (!dead && pu.hostile) {
+        const srcNow = sourcePos();
+        const rr2 = tac.atlas.piloted ? 48 : p.inVehicle === "heli" ? 32 : p.inVehicle === "tank" ? 36 : p.inVehicle ? 28 : p.inTruck ? 26 : 16;
+        if (Math.hypot(srcNow.x - pu.x, srcNow.y - pu.y) < rr2) { dead = true; damageFromHostile(srcNow, pu.damage || 1); if (tac.finished) { tac.pulses.splice(i, 1); continue; } }
+      }
+      if (!dead && !pu.hostile && tac.buildings.some((b) => pu.x > b.x && pu.x < b.x + b.w && pu.y > b.y && pu.y < b.y + b.h)) {
         dead = true; spawnSplat(pu.x, pu.y, 6, "120,210,240"); if (gpu.ready) gpu.burst(pu.x, pu.y);
       }
-      if (!dead) for (const pa of tac.patrols) {
+      if (!dead && !pu.hostile) for (const pa of tac.patrols) {
         if (tac.time < (pa.disabledUntil || 0)) continue;
         if (Math.hypot(pa.x - pu.x, pa.y - pu.y) < 24) {
-          pa.disabledUntil = tac.time + 6; dead = true;
-          state.player.stats.patrolsDisabled = (state.player.stats.patrolsDisabled || 0) + 1;
-          state.player.stats.teamwork += 1;
+          dead = true;
+          pa.hp = (pa.hp ?? 2) - (pu.damage || 1);
           spawnSplat(pa.x, pa.y, 10, "120,210,240"); if (gpu.ready) gpu.burst(pa.x, pa.y); tone(320, 0.09);
-          if (!tac._lastDisableMsg || tac.time - tac._lastDisableMsg > 6) { tac._lastDisableMsg = tac.time; radio("squad", "Patrol unit shut down by pulse fire — rebooting in a few seconds, rerouting. Non-lethal, by design."); }
+          if (pa.hp <= 0) {
+            pa.disabledUntil = tac.time + 6; pa.hp = 2;
+            state.player.stats.patrolsDisabled = (state.player.stats.patrolsDisabled || 0) + 1;
+            state.player.stats.teamwork += 1;
+            if (!tac._lastDisableMsg || tac.time - tac._lastDisableMsg > 6) { tac._lastDisableMsg = tac.time; radio("squad", "Patrol unit shut down by pulse fire — rebooting in a few seconds, rerouting. Non-lethal, by design."); }
+          } else tacStatus(`Patrol unit integrity ${Math.max(0, pa.hp)} — keep firing.`);
           break;
         }
       }
       const spHit = siegeActive();
-      if (!dead && spHit) {
+      if (!dead && !pu.hostile && spHit) {
         const offs = [[-72, 20], [0, 26], [72, 20]];
         for (let ni = 0; ni < 3; ni++) {
           const nx = spHit.x + offs[ni][0], ny = spHit.y + offs[ni][1];
           if (Math.hypot(nx - pu.x, ny - pu.y) < 27) {
             dead = true;
-            tac.siegeNodes[ni] = Math.max(0, tac.siegeNodes[ni] - 1);
+            tac.siegeNodes[ni] = Math.max(0, tac.siegeNodes[ni] - (pu.damage || 1));
             if (gpu.ready) gpu.burst(pu.x, pu.y);
             tone(240, 0.1);
             if (tac.siegeNodes.every((h) => h === 0)) {
               tac.siegeDisabledUntil = tac.time + 25; tac.siegeWasDisabled = true;
               if (state.world) state.world.crisis = clamp(state.world.crisis - 3);
+              state.player.stats.siegeShutdowns = (state.player.stats.siegeShutdowns || 0) + 1; recordAction(state, "leadership");
               radio("command", "Siege platform shut down — all three shield nodes dark. Its suppression aura is gone for 25 seconds and the crisis eases.");
               save();
             }
@@ -832,6 +1011,52 @@ function updateTactical(dt) {
         }
       }
       if (dead) tac.pulses.splice(i, 1);
+    }
+    // Siege platform returns fire at your vehicle/position.
+    {
+      const spF = siegeActive();
+      if (spF && !tac.finished) {
+        tac.siegeFireTimer -= dt;
+        if (tac.siegeFireTimer <= 0) {
+          tac.siegeFireTimer = 4.5;
+          const src = sourcePos();
+          if (Math.hypot(src.x - spF.x, src.y - spF.y) < 560) {
+            const aa = Math.atan2(src.y - (spF.y + 26), src.x - spF.x);
+            tac.pulses.push({ x: spF.x + Math.cos(aa) * 80, y: spF.y + 26 + Math.sin(aa) * 30, vx: Math.cos(aa) * 330, vy: Math.sin(aa) * 330, life: 2.2, damage: 2, hostile: true });
+            tone(180, 0.08);
+          }
+        }
+      }
+    }
+    // Resupply/reload by HQ support point.
+    {
+      const srcNow = sourcePos();
+      const nearHQ = Math.hypot(srcNow.x - 56, srcNow.y - 486) < 125;
+      const infoNow = currentVehicle();
+      if (nearHQ && infoNow?.v?.maxAmmo) infoNow.v.ammo = Math.min(infoNow.v.maxAmmo, infoNow.v.ammo + dt * 10);
+      if (Math.hypot(p.x - 56, p.y - 486) < 125) tac.rockets = Math.min(6, tac.rockets + dt * 0.5);
+    }
+    // Fallout drains health while you linger in a struck region.
+    if (tac.region.fallout && !tac.finished) {
+      state.player.health = clamp(state.player.health - dt * 1.4, 0, 100);
+      if (state.player.health <= 35 || state.player.health <= 0) {
+        const res = woundPlayer(state, 0, tac.region.id);
+        if (res.outcome !== "hurt") handleWoundOutcome(res);
+      }
+    }
+    // Repair a knocked-out vehicle from outside: hold E beside it.
+    if (!currentVehicle() && !tac.finished) {
+      const cands = [tac.truck, ...Object.values(tac.motor), tac.atlas].filter((v) => v.disabled)
+        .sort((a, b) => Math.hypot(a.x - p.x, a.y - p.y) - Math.hypot(b.x - p.x, b.y - p.y));
+      const nv = cands[0];
+      if (nv && Math.hypot(nv.x - p.x, nv.y - p.y) < 90) {
+        if (keys.has("e") || workHold) {
+          nv.repair = Math.min(100, (nv.repair || 0) + dt * (state.player.career.qualifications.includes("engineering") ? 26 : 16));
+          state.player.fatigue = clamp(state.player.fatigue + dt * 1.6);
+          tacStatus(`Repairing ${nv.name || "vehicle"}… ${Math.round(nv.repair)}%${state.player.career.qualifications.includes("engineering") ? " (engineer pace)" : ""}`);
+          if (nv.repair >= 100) finishRepair(nv);
+        } else tacStatus(`${nv.name || "Vehicle"} knocked out — hold E / WORK beside it to repair.`);
+      }
     }
     tac.splats = tac.splats.filter((sp) => { sp.life -= dt * 0.3; return sp.life > 0; });
     const spNow = siegeActive();
@@ -848,7 +1073,7 @@ function updateTactical(dt) {
   const nearPatrol = tac.patrols.some((pa) => tac.time >= (pa.disabledUntil || 0) && Math.hypot(pa.x - p.x, pa.y - p.y) < 78)
     || (spAura && Math.hypot(spAura.x - p.x, spAura.y + 30 - p.y) < 180);
   const squadScreens = squadMode === "assist" || tac.mates.some((m) => Math.hypot(m.x - p.x, m.y - p.y) < 90);
-  const working = (keys.has("e") || workHold) && nearest && Math.hypot(nearest.x - p.x, nearest.y - p.y) < workR;
+  const working = !tac.finished && (keys.has("e") || workHold) && nearest && Math.hypot(nearest.x - p.x, nearest.y - p.y) < workR;
   if (working) {
     if (nearPatrol && !squadScreens) {
       tacStatus("Opposing patrol (◆) nearby — work is paused. Reposition, or order the squad to assist.");
@@ -863,7 +1088,8 @@ function updateTactical(dt) {
         if (pointsDone() >= tac.assignment.points) { completeTactical(false); return; }
       }
     }
-  } else if (veh && veh.bogged > 1.5 && !tac.atlas.piloted) tacStatus("BOGGED in deep mud! Back out slowly, reach a road, or bring a squadmate within pushing distance — the Atlas walker (G) bridges this easily.");
+  } else if (tac.region.fallout) tacStatus("FALLOUT ZONE — health draining! Finish fast or leave; below 35% you'll be evacuated (refusing risks death).");
+  else if (veh && veh.bogged > 1.5 && !tac.atlas.piloted) tacStatus("BOGGED in deep mud! Back out slowly, reach a road, or bring a squadmate within pushing distance — the Atlas walker (G) bridges this easily.");
   else if (len > 0.15) tacStatus(tac.atlas.piloted ? "Atlas walker moving — legs drinking the mud whole." : p.inTruck ? "Driving the transport." : "Moving.");
   else if (nearest && Math.hypot(nearest.x - p.x, nearest.y - p.y) < workR) tacStatus(`Hold E / WORK to ${TASK_TYPES[tac.assignment.type]?.verb.toLowerCase()}.`);
   else tacStatus("Follow the ◆/✚/⚙ markers. HQ rest is bottom-left.");
@@ -908,6 +1134,31 @@ function drawTactical() {
   ctx.fillStyle = "#7fb069"; ctx.beginPath(); ctx.arc(56, 486, 26, 0, 6.29); ctx.fill();
   ctx.fillStyle = "#0d1117"; ctx.font = "800 15px system-ui"; ctx.textAlign = "center"; ctx.fillText("HQ", 56, 491);
   ctx.font = "600 11px system-ui"; ctx.fillStyle = "#e8edf4"; ctx.fillText("rest", 56, 530);
+// Armoured vehicle pool (APC / tank / helicopter)
+for (const v of Object.values(tac.motor)) {
+  const isHeli = v.kind === "heli";
+  const alt = isHeli ? 26 + Math.sin(tac.time * 3 + v.x) * 2 : 0;
+  ctx.save(); ctx.translate(v.x, v.y - alt); ctx.rotate(v.angle);
+  if (isHeli) {
+    ctx.fillStyle = "rgba(0,0,0,0.22)"; ctx.beginPath(); ctx.ellipse(0, 10, 30, 8, 0, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = v.disabled ? "#5a2e22" : "#4a5a44"; ctx.beginPath(); ctx.ellipse(0, 0, 26, 10, 0, 0, Math.PI * 2); ctx.fill();
+    ctx.fillRect(-40, -2, 16, 4);
+    ctx.strokeStyle = "rgba(220,230,240,0.85)"; ctx.lineWidth = 2;
+    const ra = tac.time * 34;
+    ctx.beginPath(); ctx.moveTo(Math.cos(ra) * 34, -3); ctx.lineTo(-Math.cos(ra) * 34, -3); ctx.stroke();
+    ctx.fillStyle = "#cfe3ff"; ctx.fillRect(4, -5, 8, 5);
+  } else {
+    const isTank = v.kind === "tank";
+    ctx.fillStyle = "rgba(0,0,0,0.3)"; ctx.fillRect(-(isTank ? 30 : 22), 6, isTank ? 60 : 44, 8);
+    ctx.fillStyle = v.disabled ? "#4a3326" : isTank ? "#55603f" : "#5d6a4a"; ctx.fillRect(-(isTank ? 30 : 22), -11, isTank ? 60 : 44, 22);
+    ctx.fillStyle = isTank ? "#6d7a52" : "#71805c"; ctx.fillRect(-(isTank ? 20 : 13), -7, isTank ? 40 : 26, 14);
+    ctx.fillStyle = "#39422d"; ctx.fillRect(isTank ? 18 : 12, -2, isTank ? 26 : 16, 4);
+    ctx.fillStyle = "#cfe3ff"; ctx.fillRect(-8, -4, 6, 4);
+    if (v.disabled) { ctx.font = "11px system-ui"; ctx.fillStyle = "#ffb08a"; ctx.fillText("✕ KNOCKED OUT", -34, -16); }
+  }
+  ctx.restore();
+  if (isHeli && !v.disabled) { ctx.font = "11px system-ui"; ctx.fillStyle = "#cfe3ff"; ctx.fillText("▲ " + v.name.split(" ")[0], v.x - 22, v.y - alt - 18); }
+}
   // ATLAS-class hauler — the huge walker (legs bridge deep mud)
   {
     const A = tac.atlas, moving = A.piloted && Math.hypot(A.vx, A.vy) > 12;
@@ -1052,6 +1303,23 @@ function drawTactical() {
   ctx.fillText(`${r.name} · ${r.weather} · ${formatClock(state)}`, 20, 30);
   ctx.font = "600 12px system-ui"; ctx.fillStyle = "#9aa7ba";
   ctx.fillText(`${controlLabel(r)} · stability ${Math.round(r.stability)} · squad: ${squadMode}`, 20, 48);
+  if (tac.thermal) {
+    ctx.save();
+    ctx.fillStyle = "rgba(20,8,2,0.5)"; ctx.fillRect(440, 10, 520, 44);
+    ctx.fillStyle = "rgba(255,150,60,0.9)";
+    for (const e of [...tac.patrols, ...tac.buildings]) { ctx.beginPath(); ctx.arc(e.x, e.y, 9, 0, Math.PI * 2); ctx.fill(); }
+    ctx.fillStyle = "rgba(255,220,120,0.95)"; ctx.beginPath(); ctx.arc(tac.player.x, tac.player.y, 8, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = "#ffb08a"; ctx.font = "700 12px system-ui"; ctx.textAlign = "left";
+    ctx.fillText("THERMAL", 450, 30);
+    ctx.restore();
+  }
+  if (tac.nightVision) {
+    const gr = ctx.createRadialGradient(tac.player.x, tac.player.y, 40, tac.player.x, tac.player.y, 300);
+    gr.addColorStop(0, "rgba(60,255,140,0.10)"); gr.addColorStop(1, "rgba(2,10,4,0.55)");
+    ctx.fillStyle = gr; ctx.fillRect(0, 0, 960, 540);
+    ctx.fillStyle = "#7dffb0"; ctx.font = "700 12px system-ui"; ctx.textAlign = "left";
+    ctx.fillText("NIGHT VISION", 450, 30);
+  }
 }
 
 let lastT = performance.now();
@@ -1077,20 +1345,59 @@ window.addEventListener("keydown", (e) => {
   if (k === "f" && tac && !e.repeat) toggleTruck();
   if (k === "q" && tac && !e.repeat) toggleWeapon();
   if (k === "g" && tac && !e.repeat) toggleAtlas();
+  if (["1", "2", "3", "4", "5", "6"].includes(key)) { const ids = ["pistol", "assault", "marksman", "mg", "shotgun", "antitank"]; selectWeapon(ids[Number(key) - 1]); }
+  if (key === "t" && !e.repeat) toggleGear("thermal");
+  if (key === "n" && !e.repeat) toggleGear("nightVision");
+  if (key === "c" && !e.repeat && tac && currentVehicle() && currentVehicle().kind !== "truck") { tac.station = "commander"; tac._vehKey = ""; recordAction(state, "leadership"); updateTacHud(); }
 });
 window.addEventListener("keyup", (e) => keys.delete(e.key.toLowerCase()));
 function toggleTruck() {
-  if (!tac) return;
+  if (!tac || tac.finished) return;
   if (tac.atlas.piloted) { toggleAtlas(); return; }
   const p = tac.player;
-  if (p.inTruck) { p.inTruck = false; tacStatus("On foot."); tone(500, 0.06); return; }
-  if (Math.hypot(tac.truck.x - p.x, tac.truck.y - p.y) < 64) {
-    p.inTruck = true; p.x = tac.truck.x; p.y = tac.truck.y;
-    tacStatus("Driving the transport — much faster between points."); tone(300, 0.08);
-    radio("squad", "Truck rolling. Supplies move faster than boots.");
-  } else tacStatus("Get closer to the truck to board (F).");
+  if (p.inVehicle) {
+    const v = tac.motor[p.inVehicle];
+    p.inVehicle = null; if (v) { v.vx = 0; v.vy = 0; }
+    p.x = clamp((v?.x || p.x) + 55, 20, 940); p.y = clamp((v?.y || p.y) + 20, 20, 520);
+    tacStatus("Dismounted. Vehicle stays parked here, damage and ammo kept.");
+    tac._vehKey = ""; updateTacHud(); return;
+  }
+  if (p.inTruck) {
+    p.inTruck = false; tac.truck.vx = 0; tac.truck.vy = 0;
+    tacStatus("On foot."); tone(500, 0.06); tac._vehKey = ""; updateTacHud(); return;
+  }
+  const cands = [
+    { obj: tac.truck, kind: "truck", d: Math.hypot(tac.truck.x - p.x, tac.truck.y - p.y), r: 85 },
+    ...Object.values(tac.motor).map((obj) => ({ obj, kind: obj.kind, d: Math.hypot(obj.x - p.x, obj.y - p.y), r: 95 })),
+  ].sort((a, b) => a.d - b.d);
+  const near = cands[0];
+  if (!near || near.d > near.r) { tacStatus(near?.kind === "heli" ? "Get close to a vehicle to enter." : "Get close to a vehicle (F) — truck by HQ, APC nearby, tank north, helicopter south-east."); return; }
+  const v = near.obj;
+  if (v.disabled) { tacStatus(`${v.name} is knocked out — repair it first (hold E beside it).`); return; }
+  ensureCareer(state);
+  const q = state.player.career.qualifications;
+  if ((near.kind === "apc" || near.kind === "tank") && !q.includes("armor")) { radio("squad", `${v.name} needs Armoured Warfare qualification. Train for it in your Service Record — routesSecured ≥ 2.`); tacStatus("Not qualified for this vehicle yet."); return; }
+  if (near.kind === "heli" && !q.includes("aviation")) { radio("squad", "Helicopter seat needs Aviation qualification — 2 recon surveys, then apply for the course in your Service Record."); tacStatus("Not qualified to fly yet."); return; }
+  if (near.kind === "truck") p.inTruck = true; else p.inVehicle = near.kind;
+  tac.station = "driver"; tac._vehKey = "";
+  tacStatus(near.kind === "heli" ? "Airborne! Storms slow you; mud doesn't matter up here." : `In the ${v.name}. Interior stations bottom-right — driver, gunner, commander each do something real.`);
+  radio("squad", near.kind === "heli" ? "Rotors turning — aviation active. Recon and medical points can be worked from the air." : `${v.name} rolling. Ammo and hull are tracked in the interior panel; HQ reloads you.`);
+  tone(300, 0.08);
+  updateTacHud();
 }
+
 $("#btn-truck").addEventListener("click", toggleTruck);
+function renderLoadout() {
+  const row = $("#loadout-row"); if (!row || !tac) return;
+  ensureCareer(state);
+  row.innerHTML = WEAPONS.map((w) => {
+    const un = weaponUnlocked(w.def || w);
+    const active = tac.weapon === "pulse" && tac.weaponId === w.id;
+    const badge = w.id === "antitank" ? ` · loads ${tac.rockets}` : "";
+    return `<button class="btn small loadout-opt ${active ? "primary" : ""}" data-weapon="${w.id}" ${un ? "" : "disabled"} title="${un ? esc(w.def?.desc || w.desc || "") : "Locked — earn the qualification (Service Record)"}">${active ? "● " : ""}${esc(w.name)}${badge} <span class="hint">[${w.id === "pistol" ? 1 : w.id === "assault" ? 2 : w.id === "marksman" ? 3 : w.id === "mg" ? 4 : w.id === "shotgun" ? 5 : 6}]</button>`;
+  }).join("") + `<button class="btn small loadout-opt ${tac.weapon === "tool" ? "primary" : ""}" data-weapon="tool" title="Hold E / WORK to work points">Wrench (tool) [E]</button>`;
+  row.querySelectorAll("[data-weapon]").forEach((b) => b.addEventListener("click", () => selectWeapon(b.dataset.weapon)));
+}
 $("#btn-weapon")?.addEventListener("click", toggleWeapon);
 $("#btn-atlas")?.addEventListener("click", toggleAtlas);
 {
@@ -1129,11 +1436,12 @@ $("#squad-mode").addEventListener("click", () => {
   squadMode = squadMode === "follow" ? "hold" : squadMode === "hold" ? "assist" : "follow";
   if (squadMode === "hold") tac.holdPos = { x: tac.player.x, y: tac.player.y };
   $("#squad-mode").textContent = `Squad order: ${squadMode[0].toUpperCase()}${squadMode.slice(1)}`;
+  recordAction(state, "squadOrder");
   radio("squad", squadMode === "hold" ? "Squad holding position." : squadMode === "assist" ? "Squad assisting at the work point and screening patrols." : "Squad following.");
 });
 $("#btn-rest").addEventListener("click", () => {
   state.player.fatigue = clamp(state.player.fatigue - 45);
-  if (tac) { tac.atlas.piloted = false; tac.atlas.vx = 0; tac.atlas.vy = 0; tac.player.x = 70; tac.player.y = 455; tac.player.inTruck = false; tac.player.vx = 0; tac.player.vy = 0; }
+  if (tac) { tac.atlas.piloted = false; tac.atlas.vx = 0; tac.atlas.vy = 0; tac.player.x = 70; tac.player.y = 455; tac.player.inTruck = false; tac.player.inVehicle = null; tac.player.vx = 0; tac.player.vy = 0; }
   save(); updateTacHud();
   radio("squad", "Rest at HQ. Fatigue eases; the world does not wait, but it also does not pile up unfairly.");
   tacStatus("Rested at HQ. Fatigue down.");
@@ -1177,7 +1485,7 @@ setInterval(() => {
     renderHeader();
     // Rebuild panels only when the world actually ticked, so clicks/focus
     // on the map are never stolen between sim-hours.
-    if (ticked && !state.outcome) { renderOps(); renderInspector(); renderGlobal(); renderChronicle(); if (currentView === "map") renderMap(); }
+    if (ticked && !state.outcome) { checkRecovery(state); renderCommand(); renderOps(); renderInspector(); renderGlobal(); renderChronicle(); if (currentView === "map") renderMap(); }
   }
 }, 700);
 
@@ -1209,6 +1517,17 @@ $("#save-callsign").addEventListener("click", () => {
   if (v) { state.player.callsign = v; save(); renderHeader(); radio("squad", `Callsign updated: ${v}.`); }
 });
 $("#btn-save-now").addEventListener("click", () => { save(); tacStatus("Saved."); radio("squad", "Campaign saved."); });
+function commandBtn(action, regionId) {
+  const r = commandAction(state, action, regionId);
+  if (!r.ok) { showModal("Command action unavailable", `<p>${esc(r.error)}</p>`); return; }
+  save(); renderAll(); radio("command", r.summary); tone(620, 0.1);
+  if (r.region) selectedRegionId = r.region.id;
+}
+$("#btn-accept-order")?.addEventListener("click", () => { if (state.assignments[0]) deployAssignment(state.assignments[0].id); });
+$("#btn-priority")?.addEventListener("click", () => commandBtn("priority", selectedRegionId));
+$("#btn-isr")?.addEventListener("click", () => commandBtn("isr"));
+$("#btn-lift")?.addEventListener("click", () => commandBtn("lift"));
+$("#btn-summit")?.addEventListener("click", () => commandBtn("summit"));
 $("#chronicle-tasksonly").addEventListener("change", renderChronicle);
 $("#export-chronicle").addEventListener("click", () => {
   const txt = [`WORLD WAR 4: THE WAR — War Chronicle`, `Exported ${new Date().toISOString()} · ${formatClock(state)}`, ""].concat(

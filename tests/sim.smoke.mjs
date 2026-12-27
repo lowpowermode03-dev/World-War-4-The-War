@@ -28,7 +28,7 @@ assert.ok(s.player.stats.tasksCompleted >= 1, "contribution is recorded");
 const rAfter = regionById(s, a.regionId);
 assert.ok(rAfter.control !== controlBefore || servicesAvg(rAfter) !== servicesBefore || rAfter.stability >= 0,
   "region state changed");
-assert.ok(s.chronicle[0].kind === "task", "task is written to the chronicle");
+assert.ok(s.chronicle.slice(0, 3).some((e) => e.kind === "task"), "task is written to the chronicle");
 
 // Global objectives are well-formed.
 for (const o of globalObjectives(s)) {

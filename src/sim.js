@@ -3,6 +3,7 @@
 // All factions, places, units and equipment here are fictional.
 
 import { COUNTRIES_SEED } from "./countries.js";
+import { equipmentProfileFor } from "./equipment.js";
 
 export const clamp = (v, lo = 0, hi = 100) => Math.max(lo, Math.min(hi, v));
 export const avg = (arr) => (arr.length ? arr.reduce((a, b) => a + b, 0) / arr.length : 0);
@@ -240,7 +241,7 @@ export function initWorld(state) {
     const h = hashStr(c.id);
     const [stance, inv] = INITIAL_STANCE[c.id] || ["neutral",
       Math.round((c.continent === "Asia" ? 12 : c.continent === "Europe" ? 7 : c.continent === "Africa" ? 5 : 6) + (h % 13))];
-    const rel = { india: (h % 61) - 25, bangladesh: ((h >> 3) % 61) - 25, china: ((h >> 5) % 61) - 25, israel: ((h >> 7) % 61) - 25, iran: ((h >> 9) % 61) - 25 };
+    const rel = { india: (h % 61) - 25, bangladesh: ((h >>> 3) % 61) - 25, china: ((h >>> 5) % 61) - 25, israel: ((h >>> 7) % 61) - 25, iran: ((h >>> 9) % 61) - 25 };
     if (stance === "india") { rel.india += 35; rel.israel += 25; rel.china -= 15; rel.bangladesh -= 20; }
     if (stance === "bangladesh") { rel.bangladesh += 35; rel.china += 25; rel.india -= 15; }
     if (stance === "iran") { rel.iran += 40; rel.china += 10; }
@@ -249,10 +250,10 @@ export function initWorld(state) {
     return {
       ...c, stance, involvement: inv,
       government: GOVTS[h % GOVTS.length],
-      leader: MAJOR_LEADERS[c.id] || `${LEADER_FIRST[h % LEADER_FIRST.length]} ${LEADER_LAST[(h >> 4) % LEADER_LAST.length]}`,
-      trait: TRAITS[(h >> 6) % TRAITS.length],
-      economy: 48 + (h % 42), stability: 42 + ((h >> 2) % 48), military: mil,
-      relations: rel,
+      leader: MAJOR_LEADERS[c.id] || `${LEADER_FIRST[h % LEADER_FIRST.length]} ${LEADER_LAST[(h >>> 4) % LEADER_LAST.length]}`,
+      trait: TRAITS[(h >>> 6) % TRAITS.length],
+      economy: 48 + (h % 42), stability: 42 + ((h >>> 2) % 48), military: mil,
+      relations: rel, equipment: equipmentProfileFor(c),
       nuclear: c.nuclear ? { deterrent: 52 + (h % 45), posture: (c.id === "india" || c.id === "china") ? 3 : 4,
         doctrine: "Strategic deterrence (abstract simulation)", authority: "National command authority — fictional chain" } : null,
       lastActionSim: -(10 ** 9),
@@ -302,6 +303,7 @@ export function applyDiplomacyAction(state, countryId, action) {
   } else return { ok: false, error: "Unknown diplomatic action." };
   c.lastActionSim = state.simMinutes;
   c.decision = DECISIONS[c.stance][state.tickCount % DECISIONS[c.stance].length];
+  ensureCareer(state).leadership += 1; grantMedals(state);
   state.player.stats.diplomacy = (state.player.stats.diplomacy || 0) + 1;
   state.player.stats.teamwork += 2;
   addEvent(state, "diplomacy", summary, null, 88);
@@ -459,6 +461,278 @@ function tickWorld(state, events, quiet) {
   }
 }
 
+
+// ---- Soldier career: ranks, promotions, qualifications, medals, wounds ---
+// You are one soldier. Rank comes from service, missions, teamwork,
+// reliability, leadership, difficult conditions and board approval against
+// available positions — never from elimination counts (there are none here).
+
+export const RANKS = ["Recruit","Private","Private First Class","Corporal","Sergeant","Staff Sergeant","First Sergeant","Sergeant Major","Second Lieutenant","First Lieutenant","Captain","Major","Lieutenant Colonel","Colonel","Brigadier General","Major General","Lieutenant General","General"];
+const SCORE_REQ = [0,5,15,30,50,80,110,150,190,240,300,370,460,570,700,860,1050,1300];
+const MISSION_REQ = [0,1,3,6,10,15,22,30,38,48,60,75,90,110,135,165,200,240];
+const SLOT_REQ = { 4:3, 5:2, 6:2, 7:1, 8:2, 9:2, 10:1, 11:1, 12:1, 13:1, 14:1, 15:1, 16:1, 17:1 };
+
+export const SPECIALIZATIONS = [
+  { id: "infantry", name: "Infantry", desc: "Ground combat soldier: rifles, machine guns, shotguns, close quarters in the fiction.", unlocks: "Scatter gun, suppressive gun", requires: { stat: "tasksCompleted", min: 1, label: "1 completed assignment" } },
+  { id: "recon", name: "Reconnaissance", desc: "Eyes of the unit: survey, drone control, night vision and thermal sights.", unlocks: "Marksman rifle, drone, night vision, thermal", requires: { stat: "recon", min: 2, label: "2 recon surveys" } },
+  { id: "armor", name: "Armoured Warfare", desc: "Tank and APC crew: drive, maintain and fight from armoured vehicles.", unlocks: "APC & tank operation, anti-armour launcher", requires: { stat: "routesSecured", min: 2, label: "2 routes secured" } },
+  { id: "aviation", name: "Aviation", desc: "Pilots: helicopters and liaison aircraft, air support and medevac.", unlocks: "Helicopter pilot seat", requires: { stat: "recon", min: 2, label: "2 recon surveys" } },
+  { id: "naval", name: "Naval Operations", desc: "Ship and submarine crews; coastal supply and maritime liaison.", unlocks: "Naval support requests, coastal logistics", requires: { stat: "relayWork", min: 2, label: "2 relay restorations" } },
+  { id: "engineering", name: "Military Engineering", desc: "Repair infrastructure, construct positions, recover damaged vehicles.", unlocks: "Fast vehicle repair, anti-armour launcher", requires: { stat: "repairs", min: 3, label: "3 infrastructure repairs" } },
+  { id: "medical", name: "Medical Services", desc: "Treat and evacuate wounded soldiers; run aid points.", unlocks: "Aid-point mastery, casualty care", requires: { stat: "medicalAid", min: 3, label: "3 medical aid points" } },
+  { id: "logistics", name: "Logistics", desc: "Move fuel, food, parts and people — the army's bloodstream.", unlocks: "Transport lifts, heavy haulers, resupply", requires: { stat: "deliveries", min: 3, label: "3 supply deliveries" } },
+  { id: "communications", name: "Communications", desc: "Relays, nets and information: command's nervous system.", unlocks: "ISR passes, priority traffic", requires: { stat: "relayWork", min: 3, label: "3 relay restorations" } },
+  { id: "militarypolice", name: "Military Police", desc: "Route security, convoy escort, discipline and civilian protection.", unlocks: "Route priority, checkpoint authority", requires: { stat: "civilianSupport", min: 2, label: "2 civilian support tasks" } },
+];
+export const UNITS = ["Lantern Bridge Task Force","Harbour Relief Group","Northern Engineer Group","Medical Evacuation Group","Armoured Reserve Group","Riverine Support Group"];
+
+export const MEDALS = [
+  { id: "service", name: "Campaign Service Medal", desc: "Complete your first assignment.", check: (s) => s.player.stats.tasksCompleted >= 1 },
+  { id: "reliable", name: "Reliable Soldier Medal", desc: "Complete 5 orders as assigned.", check: (s) => (s.player.career?.ordersCompleted || 0) >= 5 },
+  { id: "teamwork", name: "Team Player Medal", desc: "Reach 20 teamwork.", check: (s) => s.player.stats.teamwork >= 20 },
+  { id: "guardian", name: "Guardian Medal", desc: "Support civilians 3 times.", check: (s) => s.player.stats.civilianSupport >= 3 },
+  { id: "lifeline", name: "Lifeline Medal", desc: "Run 3 medical aid points.", check: (s) => s.player.stats.medicalAid >= 3 },
+  { id: "builder", name: "Builder Medal", desc: "Complete 4 infrastructure repairs.", check: (s) => s.player.stats.repairs >= 4 },
+  { id: "pathfinder", name: "Pathfinder Medal", desc: "Complete 4 recon surveys.", check: (s) => s.player.stats.recon >= 4 },
+  { id: "diplomat", name: "Diplomat Medal", desc: "Take 3 diplomacy actions.", check: (s) => (s.player.stats.diplomacy || 0) >= 3 },
+  { id: "storm", name: "Storm Service Medal", desc: "Finish an assignment in severe weather or contested ground.", check: (s) => (s.player.career?.difficult || 0) >= 1 },
+  { id: "steady", name: "Steady Hand Medal", desc: "Disable a patrol unit with pulse fire.", check: (s) => (s.player.stats.patrolsDisabled || 0) >= 1 },
+  { id: "siegebreaker", name: "Siegebreaker Medal", desc: "Shut down a siege platform's nodes.", check: (s) => (s.player.stats.siegeShutdowns || 0) >= 1 },
+  { id: "scars", name: "Wound Badge", desc: "Wounded in service — and returned to duty.", check: (s) => (s.player.career?.wounds || 0) >= 1 },
+];
+
+export function ensureCareer(state) {
+  if (!state.player.career) {
+    state.player.health = state.player.health ?? 100;
+    state.player.status = state.player.status || "active";
+    state.player.career = {
+      rankIndex: 0, enlistedSim: START_MIN, specialization: "infantry",
+      unit: "Lantern Bridge Task Force", ordersAccepted: 0, ordersCompleted: 0,
+      partials: 0, leadership: 0, difficult: 0, trainings: [],
+      qualifications: ["infantry"], promotions: [], medals: [],
+      totalMissions: 0, recoveringUntil: 0, wounds: 0, deaths: 0,
+      memorials: [], transfers: 0, refusedEvac: false,
+      lastPrioritySim: -(10 ** 9), lastSummitSim: -(10 ** 9), lastLiftSim: -(10 ** 9), lastIsrSim: -(10 ** 9),
+    };
+  }
+  state.careerSlots = state.careerSlots || { ...SLOT_REQ };
+  return state.player.career;
+}
+export const rankOf = (state) => RANKS[ensureCareer(state).rankIndex] || RANKS[0];
+export function careerScore(state) {
+  ensureCareer(state);
+  const p = state.player, c = p.career;
+  const serviceH = Math.max(0, (state.simMinutes - c.enlistedSim) / 60);
+  return Math.round(
+    (p.stats.tasksCompleted || 0) * 10 + (p.stats.teamwork || 0) * 2 +
+    c.leadership * 8 + c.difficult * 5 + c.medals.length * 6 +
+    (p.stats.diplomacy || 0) * 4 + Math.min(20, serviceH * 0.5) +
+    c.ordersCompleted * 3,
+  );
+}
+export function authorityFor(state) {
+  const r = ensureCareer(state).rankIndex;
+  return {
+    rankIndex: r, rank: RANKS[r],
+    label: r >= 14 ? "General Staff" : r >= 8 ? "Commissioned Officer" : r >= 4 ? "Squad Leader" : r >= 3 ? "Assistant Team Leader" : "Soldier",
+    canLeadSquad: r >= 4, canCommandPlatoon: r >= 8, canCommandFront: r >= 14,
+  };
+}
+export function promotionPreview(state) {
+  const c = ensureCareer(state), target = c.rankIndex + 1;
+  if (target >= RANKS.length) return { current: RANKS[c.rankIndex], next: null, requirements: [], eligible: false, missing: ["Maximum rank reached"] };
+  const teamworkReq = target < 3 ? 0 : Math.min(10 + target * 2, 60);
+  const leadershipReq = target >= 4 ? (target - 2) * 2 : 0;
+  const medalReq = target >= 7 ? Math.floor((target - 4) / 2) : 0;
+  const qualReq = target >= 11 ? 2 : target >= 5 ? 1 : 0;
+  const reqs = [
+    { label: "Career score", have: careerScore(state), need: SCORE_REQ[target] },
+    { label: "Missions completed (lifetime)", have: c.totalMissions, need: MISSION_REQ[target] },
+    { label: "Teamwork", have: state.player.stats.teamwork || 0, need: teamworkReq },
+    { label: "Leadership actions", have: c.leadership, need: leadershipReq },
+    { label: "Medals", have: c.medals.length, need: medalReq },
+    { label: "Qualifications", have: c.qualifications.length, need: qualReq },
+  ].map((x) => ({ ...x, met: x.have >= x.need }));
+  return { current: RANKS[c.rankIndex], next: RANKS[target], target, requirements: reqs, eligible: reqs.every((x) => x.met), missing: reqs.filter((x) => !x.met).map((x) => `${x.label} ${x.have}/${x.need}`) };
+}
+export function requestPromotion(state) {
+  const c = ensureCareer(state);
+  const prev = promotionPreview(state);
+  if (!prev.next) return { ok: false, error: "Maximum rank reached — the career is complete, the responsibility is not." };
+  if (!prev.eligible) return { ok: false, error: `Not yet eligible for ${prev.next}: ${prev.missing.join("; ")}.` };
+  const target = prev.target;
+  if (SLOT_REQ[target] !== undefined && (state.careerSlots[target] || 0) <= 0)
+    return { ok: false, error: `No vacancy for ${prev.next} in this formation. A slot must open — keep serving visibly.` };
+  const accepted = Math.max(1, c.ordersAccepted);
+  const reliability = c.ordersCompleted / accepted;
+  if (target >= 4 && reliability < 0.45 && c.ordersAccepted >= 4)
+    return { ok: false, error: `The board deferred ${prev.next}: reliability ${(reliability * 100).toFixed(0)}% on accepted orders. Finish what you accept, then reapply.` };
+  if (SLOT_REQ[target] !== undefined) state.careerSlots[target] -= 1;
+  c.rankIndex = target;
+  const summary = `${state.player.callsign} promoted to ${RANKS[target]} by board decision (career score ${careerScore(state)}). ${authorityFor(state).canLeadSquad && target === 4 ? "Now qualified to lead a squad." : target >= 8 ? "Now qualified for platoon/company command tasks." : target >= 14 ? "Now qualified for front-level coordination." : ""}`;
+  c.promotions.push({ rank: RANKS[target], sim: state.simMinutes, reason: summary });
+  addEvent(state, "order", summary, null, 96);
+  grantMedals(state);
+  return { ok: true, summary, rank: RANKS[target] };
+}
+export function applyTraining(state, specId) {
+  const c = ensureCareer(state);
+  const spec = SPECIALIZATIONS.find((x) => x.id === specId);
+  if (!spec) return { ok: false, error: "Unknown specialization." };
+  if (c.qualifications.includes(specId)) return { ok: false, error: `${spec.name} qualification already held.` };
+  const have = state.player.stats[spec.requires.stat] || 0;
+  if (have < spec.requires.min) return { ok: false, error: `${spec.name} course needs ${spec.requires.label} — you have ${have}.` };
+  c.qualifications.push(specId);
+  c.trainings.push({ spec: specId, sim: state.simMinutes });
+  const summary = `${state.player.callsign} qualified as ${spec.name}. Unlocks: ${spec.unlocks}.`;
+  addEvent(state, "order", summary, null, 92);
+  return { ok: true, summary };
+}
+export function setSpecialization(state, specId) {
+  const c = ensureCareer(state);
+  const spec = SPECIALIZATIONS.find((x) => x.id === specId);
+  if (!spec) return { ok: false, error: "Unknown specialization." };
+  c.specialization = specId;
+  return { ok: true, summary: `Primary specialization set to ${spec.name}.` };
+}
+export function transferUnit(state) {
+  const c = ensureCareer(state);
+  const i = UNITS.indexOf(c.unit);
+  c.unit = UNITS[(i + 1) % UNITS.length];
+  c.transfers += 1;
+  refreshAssignments(state, true);
+  const summary = `${state.player.callsign} transferred to ${c.unit}. Assignments reprioritised.`;
+  addEvent(state, "order", summary, null, 88);
+  return { ok: true, summary, unit: c.unit };
+}
+export function acceptAssignment(state, assignmentId) {
+  const c = ensureCareer(state);
+  const a = state.assignments.find((x) => x.id === assignmentId);
+  if (!a) return null;
+  c.ordersAccepted += 1;
+  c.currentAssignmentId = assignmentId;
+  return a;
+}
+export function recordAction(state, kind) {
+  const c = ensureCareer(state);
+  if (kind === "leadership" || kind === "squadOrder") c.leadership += 1;
+  grantMedals(state);
+}
+export function grantMedals(state) {
+  const c = ensureCareer(state);
+  const fresh = [];
+  for (const m of MEDALS) {
+    if (!c.medals.includes(m.id) && m.check(state)) {
+      c.medals.push(m.id); fresh.push(m);
+      addEvent(state, "order", `Decoration: ${state.player.callsign} awarded the ${m.name} — ${m.desc}`, null, 94);
+    }
+  }
+  return fresh;
+}
+export function commandAction(state, action, regionId) {
+  const c = ensureCareer(state);
+  const auth = authorityFor(state);
+  const ready = (key, hours) => state.simMinutes - c[key] >= hours * 60;
+  if (action === "priority") {
+    if (!auth.canCommandPlatoon) return { ok: false, error: "Issuing support priorities requires a commissioned officer (Second Lieutenant+). Earn the rank first." };
+    if (!ready("lastPrioritySim", 24)) return { ok: false, error: "Priority already issued recently — staff need a day to re-task formations." };
+    const r = regionById(state, regionId); if (!r) return { ok: false, error: "Select a region first." };
+    c.lastPrioritySim = state.simMinutes; c.leadership += 2;
+    r.boost = clamp(r.boost + 9); r.control = clamp(r.control + 1.5);
+    if (state.world) state.world.crisis = clamp(state.world.crisis - 1);
+    const summary = `Officer priority: ${state.player.callsign} directed supporting formations to ${r.name}. Local pressure eases.`;
+    addEvent(state, "order", summary, r.id, 90);
+    return { ok: true, summary };
+  }
+  if (action === "summit") {
+    if (!auth.canCommandFront) return { ok: false, error: "Convening front-level summits requires a general officer." };
+    if (!ready("lastSummitSim", 48)) return { ok: false, error: "A summit was convened within the last 48 sim-hours." };
+    c.lastSummitSim = state.simMinutes; c.leadership += 3;
+    if (state.world) { state.world.crisis = clamp(state.world.crisis - 5); state.world.summits += 1; bumpMajorRel(state, "india", "china", 3); }
+    const summary = "General staff convened an emergency summit: ceasefire contacts emphasised, crisis level down.";
+    addEvent(state, "diplomacy", summary, null, 90);
+    return { ok: true, summary };
+  }
+  if (action === "isr") {
+    if (!(c.qualifications.includes("communications") || c.qualifications.includes("recon") || auth.canCommandPlatoon))
+      return { ok: false, error: "ISR passes need Communications or Recon qualification (or officer rank)." };
+    if (!ready("lastIsrSim", 12)) return { ok: false, error: "An ISR pass ran within the last 12 sim-hours." };
+    c.lastIsrSim = state.simMinutes;
+    for (const r of state.regions) { r.reportAgeH = 0; r.forecastConfidence = 92; r.forecast = r.weather; }
+    const summary = "ISR pass complete: every region's picture is verified fresh. The whole force is looking at the same war.";
+    addEvent(state, "order", summary, null, 93);
+    return { ok: true, summary };
+  }
+  if (action === "lift") {
+    if (!(c.qualifications.includes("logistics") || auth.canCommandPlatoon))
+      return { ok: false, error: "Transport lifts need Logistics qualification (or officer rank)." };
+    if (!ready("lastLiftSim", 12)) return { ok: false, error: "A lift landed within the last 12 sim-hours." };
+    c.lastLiftSim = state.simMinutes;
+    const r = [...state.regions].sort((a, b) => suppliesAvg(a) - suppliesAvg(b))[0];
+    r.supplies.food = clamp(r.supplies.food + 16); r.supplies.fuel = clamp(r.supplies.fuel + 10); r.boost = clamp(r.boost + 4);
+    const summary = `Transport aircraft lift arrived at ${r.name}: food and fuel restored. Airlift beats roads when roads are gone.`;
+    addEvent(state, "world", summary, r.id, 90);
+    return { ok: true, summary, region: r };
+  }
+  return { ok: false, error: "Unknown command action." };
+}
+export function woundPlayer(state, amount, regionId, opts = {}) {
+  const c = ensureCareer(state);
+  state.player.health = clamp(state.player.health - amount, 0, 100);
+  if (amount >= 7) c.wounds += 1;
+  if (state.player.health <= 0) {
+    if (c.refusedEvac) {
+      c.deaths += 1;
+      c.memorials.push({ name: state.player.callsign, rank: RANKS[c.rankIndex], sim: state.simMinutes, missions: c.totalMissions });
+      const summary = `${state.player.callsign} (${RANKS[c.rankIndex]}) was killed in service. The career is archived in the memorial record — not erased. A replacement soldier joins ${c.unit} as a Recruit.`;
+      c.rankIndex = 0; c.refusedEvac = false; c.recoveringUntil = 0;
+      state.player.status = "active"; state.player.health = 100; state.player.fatigue = 85;
+      addEvent(state, "world", summary, regionId, 99);
+      grantMedals(state);
+      return { outcome: "kia", summary };
+    }
+    state.player.health = 1;
+  }
+  if (state.player.health <= 35 && state.player.status === "active" && !c.refusedEvac) {
+    const r = regionId ? regionById(state, regionId) : null;
+    if (r && r.control < 35 && rand(state) < 0.3) {
+      state.player.status = "pow";
+      c.recoveringUntil = state.simMinutes + 12 * 60;
+      const summary = `Wounded and captured near ${r.name}. Held under the simulated prisoner-exchange process — release expected in about 12 sim-hours. Rank and record are intact.`;
+      addEvent(state, "world", summary, r.id, 88);
+      return { outcome: "pow", summary };
+    }
+    state.player.status = "wounded";
+    c.recoveringUntil = state.simMinutes + 6 * 60;
+    const summary = `Medically evacuated from ${r ? r.name : "the field"}. Recovery in about 6 sim-hours; the career continues.`;
+    addEvent(state, "world", summary, regionId, 90);
+    grantMedals(state);
+    return { outcome: "wounded", summary };
+  }
+  return { outcome: "hurt", health: state.player.health };
+}
+export function refuseEvacuation(state) {
+  const c = ensureCareer(state);
+  c.refusedEvac = true;
+  state.player.health = Math.max(state.player.health, 35);
+  state.player.status = "active";
+  return { ok: true };
+}
+export function checkRecovery(state) {
+  const c = ensureCareer(state);
+  if ((state.player.status === "wounded" || state.player.status === "pow") && state.simMinutes >= c.recoveringUntil) {
+    const was = state.player.status;
+    state.player.status = "active"; state.player.health = 100;
+    state.player.fatigue = clamp(state.player.fatigue - 30);
+    addEvent(state, "world", was === "pow"
+      ? `${state.player.callsign} exchanged and returned to duty. The record notes the captivity; the career resumes.`
+      : `${state.player.callsign} discharged from the field hospital and returned to duty.`, null, 92);
+    grantMedals(state);
+    return true;
+  }
+  return false;
+}
+
 export function createCampaign() {
   const seed = (Date.now() % 2147483647) | 0;
   const state = {
@@ -482,6 +756,7 @@ export function createCampaign() {
     r.weather = state.fronts[r.theater].kind;
     r.forecast = r.weather;
   });
+  ensureCareer(state);
   initWorld(state);
   addEvent(state, "order", `${OP_NAME} begins. Hold the supply picture together for seven days — then help people rebuild.`, null, 96);
   addEvent(state, "order", "Chain of command: Col. Venn (operations) → squad leads → you. Orders are timestamped in the Chronicle.", null, 96);
@@ -562,9 +837,14 @@ export function applyTask(state, assignment, via = "tactical", partialPoints = 3
   if (stat) state.player.stats[stat] = (state.player.stats[stat] || 0) + 1;
   state.player.stats.tasksCompleted += 1;
   state.player.stats.teamwork += 2;
+  { const c = ensureCareer(state); const full = partialPoints >= (assignment.points || 3);
+    if (full) c.ordersCompleted += 1; else c.partials += 1;
+    c.totalMissions += 1;
+    if (r.weather === "Storm" || r.weather === "Snow" || r.control < 45) c.difficult += 1; }
   state.player.lastRegionId = r.id;
   const summary = `${state.player.callsign} completed “${assignment.title}” (${via}). ${r.name}: control ${Math.round(r.control)}, services ${Math.round(servicesAvg(r))}, stability ${Math.round(r.stability)}.`;
   addEvent(state, "task", summary, r.id, 97);
+  grantMedals(state);
   state.assignments = state.assignments.filter((a) => a.id !== assignment.id);
   refreshAssignments(state, true);
   return { region: r, summary, eff, roleMatch };
@@ -651,6 +931,7 @@ export function tickHour(state, quiet = false) {
   }
 
   if (state.world) tickWorld(state, events, quiet);
+  checkRecovery(state);
 
   // Fatigue recovers slowly with rest and good supply.
   state.player.fatigue = clamp(state.player.fatigue - 0.25);
@@ -703,6 +984,7 @@ export function beginNextOperation(state) {
     name: OP_NAME, endedAt: Date.now(), outcome: state.outcome, score: state.outcomeScore,
     tasks: state.player.stats.tasksCompleted,
     regionsHeld: state.regions.filter((r) => r.control >= 60).length,
+    rank: RANKS[state.player.career?.rankIndex || 0],
   });
   const keepArch = state.archive.slice(0, 5);
   const fresh = createCampaign();

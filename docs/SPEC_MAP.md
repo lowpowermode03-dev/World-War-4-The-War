@@ -111,3 +111,19 @@ deterrence failure requires forcing every safeguard down. Restraint is the optim
 | Guns | Fictional **PC-7 Lantern pulse carbine** (`Q`, mouse aim, click/Space/button fire): glowing pulse bolts with gravity arc + drag, emitter heat/overheat, non-lethal shutdown of patrol units (6s reboot) and of the siege platform's shield nodes. No gore, no real-weapon data — pure game kinematics (`stepPulse` in all three cores). |
 | Huge things | **Atlas-class walker**: a pilotable four-leg hauler (legs animate, mud-bridging traction, 105px work radius, mounted emitter). **Siege platform**: a huge hovering platform with a suppression aura that pauses work and three pulse-targetable nodes. Plus a drifting atlas-class carrier shadow for scale. |
 | Mud physics | Elliptical deep-mud patches drive surface sampling everywhere: traction curves, grip-weighted acceleration (slide), drive-scale loss, axle-deep **bogging** (recover by reversing to firm ground, squad push, or Atlas), tracked splats, GPU mud spray, and per-surface HUD readouts. Identical maths in C++, Rust and JS. |
+
+
+## Addendum 3 (v0.3) — equipment, chain of command, soldier career
+
+| Requirement | Implementation |
+| --- | --- |
+| Modern vehicles of the world (tanks, IFVs, APCs, jets, bombers, helis, drones, ships, submarines, artillery, air defence, transports, support) | `src/equipment.js` — 53 archetypes, abstract indices, no real specs |
+| Per-country fictional inventories | `equipmentProfileFor()` — hand-authored majors + deterministic tiered profiles for all 197 countries; shown in country inspector |
+| Modern infantry kit | 6 fictional pulse weapons (pistol/assault/marksman/MG/shotgun/anti-armour), armour, NVG (N), thermal (T), radio, medic kit (gear list) |
+| Player is an ordinary soldier | Rank starts at Recruit; orders arrive timestamped with source; execution is the player's tactical freedom |
+| Player commanders + AI takeover | Command card names your commander; duty-staff (AI) coverage explicit in Chronicle when away; rank-gated command actions (priority/ISR/lift/summit) |
+| Real vehicle interiors, damage, repair, ammo | Enterable truck/Atlas/APC/tank/helicopter; driver/gunner/commander stations; hull + cell tracking; HQ reload; hold-E repair; kind-specific mud/speed behaviour in the shared physics core |
+| Persistent career & ranks Recruit→General | `src/sim.js` career block: score/missions/teamwork/reliability/leadership/medals/qualifications/vacancies; board decisions; kill count does not exist |
+| Specializations with qualifications | 10 specializations gate weapons, vehicles, optics, repairs, lifts, ISR |
+| Service record | Rank timeline, unit, missions, medals, qualifications, leadership, disciplinary standing, memorial record — in Service Record tab |
+| Wounds / POW / death with consequences | `woundPlayer()`: evacuate at ≤35% health (or POW exchange in contested ground), timed recovery via `checkRecovery()` in the hourly tick; refuse-evac → death memorialises the career, replacement starts at Recruit |
