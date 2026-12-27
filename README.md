@@ -264,3 +264,15 @@ distance and overdue state show in the order HUD; the ordered point is
 marked CMD in 2D and glows commander-blue in 3D. On-time orders build
 teamwork standing; going overdue costs confidence and brings reminder
 traffic. Covered by `tests/orders.smoke.mjs` (8 suites total, all passing).
+
+## v0.9 — Game-first boot: straight into the 3D mission, no text walls
+
+The landing experience is now the game itself: on load you deploy directly
+into the recommended assignment in third-person 3D (no welcome/away modal
+walls — away summaries arrive as one radio line). In 3D the battlefield is
+fullscreen and all surrounding text chrome (hero, header, tabs, brief
+paragraph, radio-log card, footnotes) is hidden; what remains is in-game
+HUD only — order banner, radio subtitles, status pills, weapon/loadout
+buttons, touch controls. The Operations Room and all campaign text live
+behind the HUD buttons (Return to Operations Room / ⚙ Settings); pressing
+V back to 2D restores the command layout.

@@ -230,3 +230,18 @@ body.hc .incident{background:#1a0505}
 .world3d{position:absolute;inset:0;border-radius:14px;overflow:hidden;background:#0d1117}
 .world3d canvas{display:block;width:100%;height:100%}
 .world3d.hidden{display:none}
+
+/* ---- game-first mode: fullscreen 3D, text only inside the HUD ---- */
+body.playing3d{overflow:hidden}
+body.in-tactical .hero{display:none}
+body.playing3d .topbar, body.playing3d .tabs, body.playing3d footer{display:none}
+body.playing3d .tac-shell{position:fixed;inset:0;z-index:1;border:none;border-radius:0}
+body.playing3d #tac-canvas, body.playing3d #gpu-canvas{width:100%;height:100%}
+body.playing3d .tac-head{position:fixed;top:.55rem;right:.55rem;z-index:30;margin:0}
+body.playing3d #tac-title, body.playing3d #tac-brief{display:none}
+body.playing3d .tac-controls{background:rgba(13,17,23,.82);border:1px solid var(--line);border-radius:10px;padding:.3rem}
+body.playing3d .tac-foot{position:fixed;left:50%;transform:translateX(-50%);bottom:.5rem;z-index:30;background:rgba(13,17,23,.88);border:1px solid var(--line);border-radius:12px;padding:.4rem .7rem;max-width:97vw;margin:0}
+body.playing3d .tac-foot .hint{display:none}
+body.playing3d .radio-card{display:none}
+.radio-sub{position:absolute;left:50%;transform:translateX(-50%);bottom:4.4rem;z-index:31;background:rgba(10,14,20,.88);color:#e8eef4;border:1px solid #ffffff33;border-radius:10px;padding:.4rem .8rem;max-width:min(760px,92%);text-align:center;font-size:.92rem;pointer-events:none}
+body:not(.playing3d) .radio-sub{display:none}
