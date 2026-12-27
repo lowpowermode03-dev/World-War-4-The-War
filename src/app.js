@@ -4,7 +4,7 @@ import {
   ROLES, TASK_TYPES, THEATERS, ROUTES, RANK_LADDER, rankFor, unlockedCosmetics, OP_NAME,
   initWorld, MAJORS, STANCES, SCENARIO_BEATS, postureName, globalPosture, involvedCount, countryById, applyDiplomacyAction, resolveIncident,
   ensureCareer, RANKS, SPECIALIZATIONS, MEDALS, promotionPreview, requestPromotion, applyTraining, setSpecialization, transferUnit,
-  acceptAssignment, recordAction, commandAction, authorityFor, rankOf, checkRecovery, woundPlayer, refuseEvacuation, careerScore,
+  acceptAssignment, recordAction, commandAction, makeCommanderOrder, stepCommanderOrder, authorityFor, rankOf, checkRecovery, woundPlayer, refuseEvacuation, careerScore,
 } from "./sim.js";
 import { sampleMud, tractionAt, stepVehicle, stepPulse } from "./physics.js";
 import { GpuParticles } from "./webgpu.js";
@@ -24,7 +24,7 @@ const AWAY_CAP_H = 72;
 let savedSettings = {};
 try { savedSettings = JSON.parse(localStorage.getItem(SET_KEY) || "{}"); } catch (e) { savedSettings = {}; }
 const settings = Object.assign(
-  { text: "m", contrast: false, reduceMotion: false, shake: true, audio: false, subtitles: true, speed: 1, chSquad: true, chRegion: true, chCommand: true, assetMode: "procedural" },
+  { text: "m", contrast: false, reduceMotion: false, shake: true, audio: false, subtitles: true, speed: 1, chSquad: true, chRegion: true, chCommand: true, assetMode: "procedural", default3d: true },
   savedSettings,
 );
 function saveSettings() { localStorage.setItem(SET_KEY, JSON.stringify(settings)); }
@@ -36,6 +36,7 @@ function applySettings() {
   if (settings.text === "l") document.body.classList.add("text-l");
   $("#set-text").value = settings.text;
   const _as = $("#set-assets"); if (_as) _as.value = settings.assetMode || "procedural";
+  const _d3 = $("#set-3d"); if (_d3) _d3.checked = settings.default3d !== false;
   $("#set-contrast").checked = settings.contrast;
   $("#set-motion").checked = settings.reduceMotion;
   $("#set-shake").checked = settings.shake;
@@ -661,7 +662,7 @@ function deployAssignment(assignmentId) {
     let x, y, tries = 0;
     do { x = 90 + rnd() * 790; y = 80 + rnd() * 390; tries++; }
     while (tries < 20 && buildings.some((b) => x > b.x - 30 && x < b.x + b.w + 30 && y > b.y - 30 && y < b.y + b.h + 30));
-    pts.push({ x, y, done: false, progress: 0 });
+    pts.push({ id: pts.length, x, y, done: false, progress: 0 });
   }
   const civs = Array.from({ length: 7 }, (_, i) => ({
     x: 60 + rnd() * 840, y: 60 + rnd() * 420, hx: 60 + rnd() * 840, hy: 60 + rnd() * 420,
@@ -683,7 +684,7 @@ function deployAssignment(assignmentId) {
       tank: { x: 410, y: 150, vx: 0, vy: 0, angle: 1.2, bogged: 0, hp: 150, maxHp: 150, ammo: 28, maxAmmo: 28, disabled: false, repair: 0, kind: "tank", name: "Leopard 2-class MBT" },
       heli: { x: 770, y: 425, vx: 0, vy: 0, angle: -0.4, bogged: 0, hp: 95, maxHp: 95, ammo: 90, maxAmmo: 90, disabled: false, repair: 0, kind: "heli", name: "Apache-class Helicopter" },
     },
-    inVehicle: null, station: "driver", weaponId: "assault", rockets: 6, nightVision: false, thermal: false, siegeFireTimer: 3,
+    commanderOrder: null, inVehicle: null, station: "driver", weaponId: "assault", rockets: 6, nightVision: false, thermal: false, siegeFireTimer: 3,
     siegeNodes: [3, 3, 3], siegeDisabledUntil: 0, siegeWasDisabled: false, siegeHitFlash: 0,
   };
   squadMode = "follow";
@@ -700,10 +701,87 @@ function deployAssignment(assignmentId) {
   radio("squad", `${state.player.callsign} on the ground at ${r.name} with squad. ${a.title}.`);
   radio("region", `${r.name} conditions: ${r.weather}, control ${Math.round(r.control)}. Report age ${r.reportAgeH}h.`);
   radio("squad", `Ground check: mud patches marked dark. Roads grip, mud slides and bogs wheels — the Atlas walker (G, top-right) bridges it on its legs.`);
+  issueAdvanceOrder();
   canvas.focus({ preventScroll: true });
   if (mode3d !== "2d" && world3d) world3d.build(tac, state, ROAD_SEGS);
+  if (settings.default3d !== false && mode3d === "2d") cycleView3d();
 }
 function pointsDone() { return tac ? tac.points.filter((p) => p.done).length : 0; }
+
+// ---------------- commander orders: Command Actual tasking ----------------
+// The player is a soldier in a squad; Command Actual issues the orders and
+// the mission is executed by following them: ADVANCE to each point, SECURE
+// it (work the site), RTB to the truck when all points are done. On-time
+// completion builds teamwork standing; going overdue costs confidence.
+const POINT_NAMES = ["Alpha", "Bravo", "Charlie", "Delta", "Echo", "Foxtrot"];
+function pointLabel(q) { const i = tac.points.indexOf(q); return `Point ${POINT_NAMES[i] || (i + 1)}`; }
+function adjTeamwork(n) { state.player.stats.teamwork = Math.max(0, (state.player.stats.teamwork || 0) + n); }
+function nearestUndonePoint(x, y) {
+  let best = null, bd = Infinity;
+  for (const q of tac.points) { if (q.done) continue; const d = Math.hypot(q.x - x, q.y - y); if (d < bd) { bd = d; best = q; } }
+  return best;
+}
+function issueOrder(order) { tac.commanderOrder = order; renderOrderHud(true); }
+function issueAdvanceOrder() {
+  const q = nearestUndonePoint(tac.player.x, tac.player.y);
+  if (!q) return issueExfilOrder();
+  const dist = Math.hypot(q.x - tac.player.x, q.y - tac.player.y);
+  issueOrder(makeCommanderOrder({ kind: "advance", pointId: q.id, x: q.x, y: q.y, label: pointLabel(q), radius: 75, timeLimit: Math.round(40 + dist / 7) }));
+  radio("command", `Command Actual to ${state.player.callsign}: advance to ${pointLabel(q)} and secure the site. Squad follows your lead — report when it is secure.`);
+}
+function issueSecureOrder(q) {
+  issueOrder(makeCommanderOrder({ kind: "secure", pointId: q.id, x: q.x, y: q.y, label: pointLabel(q), radius: 60, timeLimit: 110 }));
+  radio("command", `Actual: ${state.player.callsign}, you're at ${pointLabel(q)}. Secure it — work the site (hold E), squad screens the perimeter. Actual out.`);
+}
+function issueExfilOrder() {
+  const t = tac.truck;
+  issueOrder(makeCommanderOrder({ kind: "exfiltrate", x: t.x, y: t.y, label: "the truck", radius: 85, timeLimit: 150, holdNeeded: 0.6 }));
+  radio("command", `Command Actual: all objectives secure. RTB to the truck, ${state.player.callsign}. Bring the squad home.`);
+}
+function tickCommanderOrders(dt) {
+  const o = tac?.commanderOrder;
+  if (!o || tac.done) return;
+  const p = tac.player;
+  const pt = o.pointId != null ? tac.points.find((q) => q.id === o.pointId) : null;
+  const events = stepCommanderOrder(o, { px: p.x, py: p.y, dt, objectiveDone: !!(pt && pt.done) });
+  for (const ev of events) {
+    if (ev === "complete") {
+      if (!o.penalized) adjTeamwork(1);
+      if (o.kind === "advance") {
+        if (pt && !pt.done) issueSecureOrder(pt);
+        else if (pointsDone() >= tac.assignment.points) issueExfilOrder();
+        else issueAdvanceOrder();
+      } else if (o.kind === "secure") {
+        radio("command", o.penalized
+          ? `Actual: ${o.label} secure. Took your time, but it is done. Next waypoint coming.`
+          : `Actual: ${o.label} secure — solid work, ${state.player.callsign}.`);
+        if (pointsDone() >= tac.assignment.points) issueExfilOrder(); else issueAdvanceOrder();
+      } else if (o.kind === "exfiltrate") {
+        radio("command", `Actual: ${state.player.callsign} and squad back at the truck. Operation complete — good work. Out.`);
+        completeTactical(false);
+        return;
+      }
+    } else if (ev === "overdue") {
+      adjTeamwork(-1);
+      radio("command", `Command Actual to ${state.player.callsign}: you're off-axis from ${o.label}. Move — the squad is with you. Confidence dropping.`);
+    } else if (ev === "reminder") {
+      radio("command", `Actual, ${state.player.callsign}: ${o.label} is still not done. Execute now.`);
+    }
+  }
+  renderOrderHud();
+}
+function renderOrderHud(force = false) {
+  const el = $("#order-hud"); if (!el) return;
+  const o = tac?.commanderOrder;
+  if (!o || !tac || tac.done) { el.classList.add("hidden"); el.textContent = ""; return; }
+  const m = Math.round((o.dist === Infinity ? 0 : o.dist) * 0.055);
+  const text = o.kind === "advance" ? `ORDER — Advance to ${o.label} · ${m} m`
+    : o.kind === "secure" ? `ORDER — Secure ${o.label}${o.phase === "move" ? ` · ${m} m` : " · hold ground, work the site (E)"}`
+    : `ORDER — RTB to the truck · ${m} m`;
+  const shown = text + (o.penalized ? " · OVERDUE" : "");
+  if (force || el.textContent !== shown) { el.textContent = shown; el.classList.toggle("overdue", !!o.penalized); }
+  el.classList.remove("hidden");
+}
 function updateTacHud() {
     const info = currentVehicle();
     const panel = $("#vehicle-interior");
@@ -878,6 +956,15 @@ function updateTactical(dt) {
   let ix = (keys.has("arrowright") || keys.has("d") ? 1 : 0) - (keys.has("arrowleft") || keys.has("a") ? 1 : 0) + joyVec.x;
   let iy = (keys.has("arrowdown") || keys.has("s") ? 1 : 0) - (keys.has("arrowup") || keys.has("w") ? 1 : 0) + joyVec.y;
   const len = Math.hypot(ix, iy); if (len > 1) { ix /= len; iy /= len; }
+  if ((mode3d === "third" || mode3d === "first") && world3d && typeof world3d.yaw === "number") {
+    // Screen-relative movement: W moves away from the camera, D to its right.
+    const yaw = world3d.yaw;
+    const fx = -Math.sin(yaw), fy = -Math.cos(yaw);
+    const rx = Math.cos(yaw), ry = -Math.sin(yaw);
+    const fwdIn = -iy, rightIn = ix;
+    ix = fx * fwdIn + rx * rightIn;
+    iy = fy * fwdIn + ry * rightIn;
+  }
   const tired = state.player.fatigue / 100;
   const piloted = tac.atlas.piloted;
   const veh = piloted ? tac.atlas : p.inVehicle ? tac.motor[p.inVehicle] : p.inTruck ? tac.truck : null;
@@ -948,7 +1035,7 @@ function updateTactical(dt) {
     pa.x = pa.ax + (pa.bx - pa.ax) * pa.t; pa.y = pa.ay + (pa.by - pa.ay) * pa.t;
   }
   // squad mates
-  const assistPt = tac.points.find((q) => !q.done);
+  const assistPt = (tac.commanderOrder?.pointId != null && tac.points.find((q) => q.id === tac.commanderOrder.pointId && !q.done)) || tac.points.find((q) => !q.done);
   tac.mates.forEach((m, i) => {
     let tx, ty;
     if (squadMode === "hold" && tac.holdPos) { tx = tac.holdPos.x + (i - 1) * 24; ty = tac.holdPos.y + (i - 1) * 12; }
@@ -962,6 +1049,9 @@ function updateTactical(dt) {
     const t = (Math.sin(c.ph) + 1) / 2;
     c.x = c.hx + (c.wx - c.hx) * t; c.y = c.hy + (c.wy - c.hy) * t;
   }
+  // --- commander orders (Command Actual tasking loop) ---
+  tickCommanderOrders(dt);
+  if (!tac) return;
   // --- fictional pulse carbine: heat, projectiles, non-lethal shutdowns ---
   {
     tac.heat = Math.max(0, tac.heat - dt * 26);
@@ -1091,7 +1181,7 @@ function updateTactical(dt) {
       if (nearest.progress >= 1) {
         nearest.done = true; tone(920, 0.12); updateTacHud();
         radio("squad", `Point secured at ${r.name}. ${pointsDone()} of ${tac.assignment.points} done.`);
-        if (pointsDone() >= tac.assignment.points) { completeTactical(false); return; }
+        // Mission ends via the commander's RTB order once the squad is back at the truck.
       }
     }
   } else if (tac.region.fallout) tacStatus("FALLOUT ZONE — health draining! Finish fast or leave; below 35% you'll be evacuated (refusing risks death).");
@@ -1210,6 +1300,11 @@ for (const v of Object.values(tac.motor)) {
     if (!q.done && q.progress > 0) {
       ctx.fillStyle = "#0d1117cc"; ctx.fillRect(q.x - 30, q.y - 44, 60, 10);
       ctx.fillStyle = "#d7a441"; ctx.fillRect(q.x - 30, q.y - 44, 60 * q.progress, 10);
+    }
+    if (!q.done && tac.commanderOrder && tac.commanderOrder.pointId === q.id) {
+      ctx.strokeStyle = "#6db3ff"; ctx.lineWidth = 2.5; ctx.setLineDash([7, 5]);
+      ctx.beginPath(); ctx.arc(q.x, q.y, 38 + Math.sin(tac.time * 4) * 3, 0, 6.29); ctx.stroke(); ctx.setLineDash([]);
+      ctx.fillStyle = "#6db3ff"; ctx.font = "800 12px system-ui"; ctx.fillText("CMD", q.x, q.y - 44);
     }
   }
   // SIEGE PLATFORM — huge hovering gunship: suppression aura, 3 shield nodes
@@ -1613,6 +1708,7 @@ $("#set-assets")?.addEventListener("change", (e) => {
   if (world3d) world3d.setAuthoredMode(settings.assetMode === "authored");
   radio("squad", settings.assetMode === "authored" ? "Authored soldier model loading through the asset pipeline — procedural rig stands by as fallback." : "Procedural soldier rig active — reacts to wounds, aim and terrain.");
 });
+$("#set-3d")?.addEventListener("change", (e) => { settings.default3d = e.target.checked; saveSettings(); radio("squad", settings.default3d ? "Missions will start in third-person 3D. Press V anytime to change view." : "Missions will start in the 2D tactical view. Press V for 3D."); });
 $("#set-text").addEventListener("change", (e) => { settings.text = e.target.value; saveSettings(); applySettings(); });
 $("#set-contrast").addEventListener("change", (e) => { settings.contrast = e.target.checked; saveSettings(); applySettings(); });
 $("#set-motion").addEventListener("change", (e) => { settings.reduceMotion = e.target.checked; saveSettings(); applySettings(); if (e.target.checked && gpuCanvas) gpuCanvas.style.display = "none"; });

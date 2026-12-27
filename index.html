@@ -201,6 +201,7 @@
             <button id="btn-truck" class="btn">Truck</button>
           </div>
         </div>
+        <div id="order-hud" class="order-hud hidden" role="status">ORDER — awaiting orders</div>
         <div id="vehicle-interior" class="vehicle-interior hidden" aria-live="polite"></div>
       </div>
       <div class="tac-foot">
@@ -265,6 +266,7 @@
         <label class="check"><input type="checkbox" id="set-shake" checked> Camera shake (gentle)</label>
         <label class="check"><input type="checkbox" id="set-audio"> Radio clicks &amp; completion tone</label>
         <label class="check"><input type="checkbox" id="set-subtitles" checked> Subtitles / radio text log</label>
+        <label class="check"><input type="checkbox" id="set-3d" checked> Start missions in third-person 3D (V changes view anytime)</label>
         <label class="row">Your soldier model (3D view, key V)
           <select id="set-assets"><option value="procedural" selected>Procedural detailed rig (adapts to wounds/aim)</option><option value="authored">Authored GLB soldier (Vanguard, real walk/run clips)</option></select>
         </label>

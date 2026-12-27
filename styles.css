@@ -137,7 +137,7 @@ label.check{display:flex;gap:.5rem;align-items:center;margin:.45rem 0;cursor:poi
 .tac-controls{display:flex;gap:.45rem;flex-wrap:wrap;align-items:start}
 .tac-shell{position:relative;border:1px solid var(--line);border-radius:12px;overflow:hidden;background:#0a0e14}
 #tac-canvas{width:100%;height:auto;display:block;touch-action:none}
-.touch-ui{position:absolute;inset:auto 0 0 0;display:flex;justify-content:space-between;align-items:flex-end;padding:.6rem;pointer-events:none}
+.touch-ui{z-index:5;position:absolute;inset:auto 0 0 0;display:flex;justify-content:space-between;align-items:flex-end;padding:.6rem;pointer-events:none}
 .touch-ui>*{pointer-events:auto}
 .joystick{width:104px;height:104px;border-radius:50%;border:2px solid #ffffff55;background:#ffffff14;position:relative;touch-action:none}
 .joy-nub{width:44px;height:44px;border-radius:50%;background:#ffffffcc;position:absolute;left:30px;top:30px}
@@ -225,6 +225,8 @@ body.hc .incident{background:#1a0505}
 .spec-row{display:flex;justify-content:space-between;gap:.6rem;align-items:center;border:1px solid var(--line);background:var(--card2);border-radius:10px;padding:.45rem .7rem;margin:.35rem 0}
 .loadout-opt{font-size:.82rem}
 
+.order-hud{position:absolute;top:.6rem;left:50%;transform:translateX(-50%);z-index:6;background:#161c26e6;color:#ffd166;border:1px solid #ffd16688;border-radius:999px;padding:.35rem .9rem;font-weight:700;font-size:.92rem;pointer-events:none;max-width:92%;text-align:center}
+.order-hud.overdue{color:#ff9d7a;border-color:#ff9d7a}
 .world3d{position:absolute;inset:0;border-radius:14px;overflow:hidden;background:#0d1117}
 .world3d canvas{display:block;width:100%;height:100%}
 .world3d.hidden{display:none}

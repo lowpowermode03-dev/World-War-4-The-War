@@ -743,8 +743,9 @@ export class World3D {
     this.pointMeshes.forEach((g) => {
       const { ringMat, beamMat, pt } = g.userData;
       const done = !!pt.done;
-      beamMat.alpha = done ? 0.04 : 0.13 + Math.sin(tac.time * 3) * 0.04;
-      beamMat.diffuseColor = Color3.FromHexString(done ? "#7fb069" : "#ffd166");
+      const isOrderPt = !done && tac.commanderOrder?.pointId != null && tac.commanderOrder.pointId === pt.id;
+      beamMat.alpha = done ? 0.04 : isOrderPt ? 0.3 + Math.sin(tac.time * 5) * 0.09 : 0.13 + Math.sin(tac.time * 3) * 0.04;
+      beamMat.diffuseColor = Color3.FromHexString(done ? "#7fb069" : isOrderPt ? "#6db3ff" : "#ffd166");
       if (ringMat) ringMat.alpha = done ? 0.5 : 0.95;
       g.position.y = Math.sin(tac.time * 2 + pt.x) * 0.03;
     });

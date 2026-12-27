@@ -249,3 +249,18 @@ suite + HTTP serving. First real-device run should watch console errors
 and frame times; if Babylon misbehaves on a given device, the 2D tactical
 view remains fully playable and the PoC at `/poc/babylon.html` exercises
 the same engine paths standalone.
+
+## v0.8 — 3D soldier under command: missions start in third-person 3D, commander issues orders
+
+The game is now played as the soldier: deploying on an assignment drops you
+into third-person 3D (Settings → "Start missions in third-person 3D",
+default on; V still cycles first-person/cinematic/2D). Movement is
+camera-relative in 3D (W = away from camera), touch joystick + drag-camera
+work on mobile. **Command Actual** tasks you by radio through a real order
+loop (`makeCommanderOrder`/`stepCommanderOrder` in `src/sim.js`, wired in
+`src/app.js`): ADVANCE to the waypoint → SECURE the site (work it with E,
+squad screens) → next point → RTB to the truck to finish. The current order,
+distance and overdue state show in the order HUD; the ordered point is
+marked CMD in 2D and glows commander-blue in 3D. On-time orders build
+teamwork standing; going overdue costs confidence and brings reminder
+traffic. Covered by `tests/orders.smoke.mjs` (8 suites total, all passing).

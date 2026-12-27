@@ -629,6 +629,56 @@ export function grantMedals(state) {
   }
   return fresh;
 }
+// ---------------- commander orders (pure tactical order state machine) ----------------
+// The commander (Command Actual) issues orders; the player-soldier executes
+// them. Kinds: "advance" (move to a waypoint, brief hold), "secure" (reach a
+// work point and complete its objective), "exfiltrate" (RTB to the truck).
+// stepCommanderOrder is pure: app.js feeds positions/dt and acts on events
+// ("arrived", "complete", "overdue", "reminder").
+export function makeCommanderOrder(spec) {
+  return {
+    id: spec.id ?? 0,
+    kind: spec.kind,
+    pointId: spec.pointId ?? null,
+    x: spec.x, y: spec.y, label: spec.label,
+    radius: spec.radius ?? 75,
+    timeLimit: spec.timeLimit ?? 80,
+    holdNeeded: spec.holdNeeded ?? (spec.kind === "advance" ? 1.2 : 0.6),
+    elapsed: 0, phase: "move", holdTime: 0, dist: Infinity,
+    remindedAt: -1e9, penalized: false, done: false,
+  };
+}
+
+export function stepCommanderOrder(order, ctx) {
+  const events = [];
+  if (!order || order.done) return events;
+  const dt = Math.max(0, ctx.dt || 0);
+  order.elapsed += dt;
+  order.dist = Math.hypot(ctx.px - order.x, ctx.py - order.y);
+  if (order.phase === "move" && order.dist <= order.radius) {
+    order.phase = "hold"; order.holdTime = 0;
+    events.push("arrived");
+  }
+  if (order.phase === "hold") {
+    if (order.kind === "secure") {
+      if (ctx.objectiveDone) { order.done = true; events.push("complete"); }
+    } else {
+      order.holdTime += dt;
+      if (order.holdTime >= order.holdNeeded) { order.done = true; events.push("complete"); }
+    }
+  }
+  if (!order.done) {
+    if (order.elapsed > order.timeLimit && !order.penalized) {
+      order.penalized = true; order.remindedAt = order.elapsed;
+      events.push("overdue");
+    } else if (order.penalized && order.elapsed - order.remindedAt >= 35) {
+      order.remindedAt = order.elapsed;
+      events.push("reminder");
+    }
+  }
+  return events;
+}
+
 export function commandAction(state, action, regionId) {
   const c = ensureCareer(state);
   const auth = authorityFor(state);
