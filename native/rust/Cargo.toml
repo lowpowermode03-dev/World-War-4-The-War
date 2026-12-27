@@ -1,0 +1,13 @@
+[package]
+name = "ww4-mud-physics"
+version = "0.1.0"
+edition = "2021"
+description = "WORLD WAR 4: THE WAR — mud / vehicle / pulse physics core (Rust port of the C++ header)"
+license = "Apache-2.0"
+
+[dependencies]
+# Intentionally dependency-free: this core must drop into the WebGPU build
+# (or a wasm32 target) with nothing to fetch.
+
+[profile.release]
+opt-level = 3

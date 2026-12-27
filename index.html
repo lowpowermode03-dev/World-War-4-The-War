@@ -1,0 +1,312 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>WORLD WAR 4: THE WAR — Operation Lantern Bridge</title>
+<meta name="description" content="A persistent, seven-day fictional war. A living world map, logistics and reconstruction as gameplay, and a campaign that continues while you are away.">
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>◆</text></svg>">
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<a class="skip" href="#main">Skip to operations room</a>
+
+<header class="topbar">
+  <div class="brand"><span class="brand-mark" aria-hidden="true">◆</span>
+    <div><strong>WORLD WAR 4: THE WAR</strong><small>Persistent fictional campaign · Operation Lantern Bridge</small></div>
+  </div>
+  <div class="top-status" role="status" aria-live="polite">
+    <span id="clock" class="clock">Day 1 · 08:00</span>
+    <span id="phase" class="phase">Phase 1 — Establish the situation</span>
+  </div>
+  <div class="speed" role="group" aria-label="Simulation speed">
+    <button data-speed="0" class="speed-btn" title="Pause the world">❚❚</button>
+    <button data-speed="1" class="speed-btn active" title="Normal pace — the prototype compresses seven days so a full operation can be played in a sitting (1 sim-hour ≈ 12s)">1×</button>
+    <button data-speed="4" class="speed-btn" title="Fast pace — watch fronts, weather and supply lines move">4×</button>
+  </div>
+  <div class="player-chip"><span id="chip-dot" class="chip-dot"></span><span id="chip-text">Lantern-7 · Transport</span></div>
+</header>
+
+<div class="hero">
+  <div class="hero-text">
+    <p class="kicker">A persistent war, not a match lobby</p>
+    <h1>Fictional invasion. Global crisis.<br>Every country decides.</h1>
+    <p class="lede">Day 1: a fictional Indian invasion of Bangladesh opens the campaign. Dhaka appeals to China;
+      India turns to Israel; Iran enters; and all 197 represented countries choose sides, mediate, sanction, evacuate or stay out —
+      while the world keeps moving for seven simulated days, even while you are away. Nuclear deterrence is simulated at the
+      strategic level: alerts, near-launch incidents and diplomacy can still pull everyone back.</p>
+    <div class="hero-actions">
+      <button id="btn-continue" class="btn primary">Continue the operation</button>
+      <button id="btn-briefing" class="btn">Read the briefing</button>
+      <button id="btn-newop" class="btn ghost hidden">Begin next operation</button>
+    </div>
+    <p class="hero-note" id="away-note"></p>
+  </div>
+  <div class="hero-card" aria-label="Operation objectives">
+    <h2>Operation objectives</h2>
+    <ul id="objectives" class="objectives"></ul>
+    <div id="crisis-strip" class="crisis-strip" role="status"></div>
+    <p class="hint">Objectives evolve with the world — if a route is cut or a service restored, the Chronicle says why.</p>
+  </div>
+</div>
+
+<nav class="tabs" aria-label="Game sections">
+  <button data-view="ops" class="tab active">Operations Room</button>
+  <button data-view="map" class="tab">Operational Map</button>
+  <button data-view="global" class="tab">Global Crisis <span id="tab-crisis" class="pill">Crisis 38</span></button>
+  <button data-view="tactical" class="tab">Tactical — <span id="tab-region">Vess City</span></button>
+  <button data-view="chronicle" class="tab">War Chronicle</button>
+  <button data-view="record" class="tab">Service Record</button>
+  <button data-view="settings" class="tab">Access &amp; Settings</button>
+</nav>
+
+<main id="main">
+  <!-- OPS ROOM -->
+  <section data-panel="ops" class="panel active">
+    <div class="grid-2">
+      <div class="card">
+        <h2>Recommended assignments</h2>
+        <p class="hint">Chosen by urgency and your current role. Any role can do any task — matching roles work faster and count for more.</p>
+        <div id="assignment-list" class="assignment-list"></div>
+      </div>
+      <div class="card">
+        <h2>The operations room</h2>
+        <div id="character-lines" class="characters"></div>
+        <h3>Your squad</h3>
+        <ul id="squad-list" class="squad"></ul>
+        <h3>Joining mid-operation?</h3>
+        <p class="hint">You are never behind. The world explains what changed while you were away, assigns useful work
+          for your role, and AI formations keep pressure off the line when human numbers are low. Leave any time —
+          progress, squad and repairs persist.</p>
+        <div class="row">
+          <label>Callsign <input id="callsign" maxlength="18" value="Lantern-7"></label>
+          <button id="save-callsign" class="btn small">Save</button>
+        </div>
+        <fieldset class="roles-field"><legend>Your responsibility (changeable between activities)</legend><div id="role-picker" class="role-picker"></div></fieldset>
+      </div>
+    </div>
+    <div class="card">
+      <h2>Chain of command — your place in it</h2>
+      <div id="command-info"></div>
+      <ol id="orders-list" class="orders"></ol>
+      <div class="row">
+        <button id="btn-accept-order" class="btn small primary">Accept top order</button>
+        <button id="btn-priority" class="btn small">Issue support priority</button>
+        <button id="btn-isr" class="btn small">Request ISR pass</button>
+        <button id="btn-lift" class="btn small">Request transport lift</button>
+        <button id="btn-summit" class="btn small">Convene summit (general staff)</button>
+      </div>
+      <p class="hint">Orders are timestamped in the Chronicle with their source. If you log off, the duty officer (AI command) covers your desk — formations keep moving and the record says so.</p>
+    </div>
+    <div class="card">
+      <h2>Latest from the wire</h2>
+      <ul id="wire" class="wire"></ul>
+      <button class="btn small" data-goto="chronicle">Open the full War Chronicle</button>
+    </div>
+  </section>
+
+  <!-- MAP -->
+  <section data-panel="map" class="panel">
+    <div class="map-layout">
+      <div class="card map-card">
+        <div class="map-head">
+          <h2>Operational map <span class="hint">— zoom with your browser; markers use shape + pattern, never colour alone</span></h2>
+          <div class="legend" aria-label="Map legend">
+            <span><i class="mk friendly"></i>Friendly held</span>
+            <span><i class="mk contested"></i>Contested</span>
+            <span><i class="mk opposing"></i>Opposing held</span>
+            <span><i class="route-key"></i>Route (dashed = degraded)</span>
+          </div>
+        </div>
+        <div id="map-wrap" class="map-wrap"></div>
+        <p class="hint" id="map-note">Reports show their age and confidence. The frontline is drawn from control, supply access and
+          presence — it drifts gradually and never flips a whole theater at once.</p>
+      </div>
+      <aside class="card inspector" id="inspector" aria-live="polite"></aside>
+    </div>
+  </section>
+
+  <!-- GLOBAL CRISIS -->
+  <section data-panel="global" class="panel">
+    <div class="card">
+      <h2>Opening scenario — how the world entered the war</h2>
+      <p class="hint">Fictional scenario. Leadership names are stand-ins. Beats fire on the simulation clock whether you are online or not — the timeline shows what has happened and what comes next if no one acts.</p>
+      <ol id="scenario-timeline" class="timeline"></ol>
+    </div>
+    <div class="card alert-card">
+      <h2>Global indicators</h2>
+      <div id="world-stats" class="world-stats"></div>
+      <h3>Strategic alert posture (highest readiness among nuclear-armed states)</h3>
+      <div id="posture-ladder" class="posture-ladder"></div>
+      <p class="hint">Posture is an abstract deterrence simulation — no technical weapons detail. It rises with crisis level and falls with stand-down diplomacy. The goal is that it never reaches the bottom rung.</p>
+      <div id="incident-box"></div>
+    </div>
+    <div class="map-layout">
+      <div class="card">
+        <h2>World — every represented country</h2>
+        <div class="legend">
+          <span><i style="color:#5bc0de">▲</i> India-aligned</span>
+          <span><i style="color:#7fb069">●</i> Bangladesh–China bloc</span>
+          <span><i style="color:#b8a9e8">◆</i> Iran-aligned</span>
+          <span><i style="color:#d7a441">✚</i> Mediator</span>
+          <span><i style="color:#9aa7ba">○</i> Neutral</span>
+          <span>◎ ring = nuclear-armed (in this simulation)</span>
+        </div>
+        <div id="world-map" class="map-wrap"></div>
+        <p class="hint">Stylised stance map — positions are clustered by continent for readability; use the directory to inspect any country.</p>
+        <h3>Major factions</h3>
+        <div id="majors-grid" class="majors-grid"></div>
+      </div>
+      <aside class="card inspector" id="country-inspector" aria-live="polite"></aside>
+    </div>
+    <div class="card">
+      <h2>Country directory — all 197 represented states</h2>
+      <div class="row">
+        <label>Search <input id="country-search" type="search" placeholder="Country or capital…"></label>
+        <label>Continent <select id="country-continent">
+          <option value="">All continents</option><option>Africa</option><option>Asia</option>
+          <option>Europe</option><option>North America</option><option>South America</option><option>Oceania</option>
+        </select></label>
+        <span id="country-count" class="pill"></span>
+      </div>
+      <div id="country-list" class="country-list"></div>
+    </div>
+  </section>
+
+  <!-- TACTICAL -->
+  <section data-panel="tactical" class="panel">
+    <div class="card">
+      <div class="tac-head">
+        <div>
+          <h2 id="tac-title">Tactical — Vess City</h2>
+          <p id="tac-brief" class="hint">Deploy from the map to enter the local environment.</p>
+        </div>
+        <div class="tac-controls">
+          <button id="btn-atlas" class="btn small">Pilot Atlas hauler (G)</button>
+            <button id="btn-view3d" class="btn small" title="Cycle render view: 2D tactical → 3D third-person → 3D first-person → cinematic (key V)">3D view: Off</button>
+          <button id="squad-mode" class="btn small">Squad order: Follow</button>
+          <button id="btn-rest" class="btn small">Rest at HQ</button>
+          <button id="btn-return" class="btn small">Return to Operations Room</button>
+        </div>
+      </div>
+      <div class="tac-shell">
+        <canvas id="tac-canvas" width="960" height="540" tabindex="0" aria-label="Tactical view. Move with W A S D or arrow keys, hold E to work at a marked point, press F to board the transport truck. Q toggles the fictional pulse carbine, G pilots the Atlas hauler."></canvas>
+        <canvas id="gpu-canvas" width="960" height="540" aria-hidden="true"></canvas>
+          <div id="world3d" class="world3d hidden" aria-label="3D battlefield view"></div>
+        <div class="touch-ui" aria-hidden="false">
+          <div id="joystick" class="joystick"><div class="joy-nub"></div></div>
+          <div class="touch-btns">
+            <button id="btn-work" class="btn primary">Hold to work</button>
+            <button id="btn-shoot" class="btn">Fire pulse</button>
+            <button id="btn-truck" class="btn">Truck</button>
+          </div>
+        </div>
+        <div id="order-hud" class="order-hud hidden" role="status">ORDER — awaiting orders</div>
+        <div id="vehicle-interior" class="vehicle-interior hidden" aria-live="polite"></div>
+      </div>
+      <div class="tac-foot">
+        <div class="bars">
+          <label>Fatigue <span class="bar"><i id="fatigue-bar"></i></span></label>
+          <label>Points done <span id="points-done" class="pill">0 / 3</span></label>
+          <label>Emitter heat <span class="bar" id="heat-bar"><i style="width:0%"></i></span></label>
+          <span id="weapon-mode" class="pill">Tool mode</span>
+          <span id="mud-status" class="pill">Surface: firm</span>
+          <button id="btn-weapon" class="btn small">Pulse carbine (Q)</button>
+          <span id="tac-status" class="tac-status" role="status">Not deployed.</span>
+        </div>
+        <div id="loadout-row" class="row" aria-label="Infantry loadout"></div>
+        <p class="hint">WASD / arrows move · hold <kbd>E</kbd> to work · <kbd>F</kbd> truck · <kbd>G</kbd> pilot the huge Atlas walker · <kbd>Q</kbd> pulse carbine (fictional, non-lethal: mouse aims, click/Space fires) · mud slows and bogs wheels — roads grip, Atlas legs bridge it. Patrols (◆) pause work nearby; disable them with pulses or let your squad screen.</p>
+      </div>
+    </div>
+    <div class="card"><h3>Radio log <span class="hint">(text alternative for every audio message)</span></h3><ul id="radio-log" class="radio"></ul></div>
+  </section>
+
+  <!-- CHRONICLE -->
+  <section data-panel="chronicle" class="panel">
+    <div class="card">
+      <h2>War Chronicle — campaign history</h2>
+      <p class="hint">Every operation leaves a permanent record: objectives, decisions, repairs and outcomes. Newest first; confidence shows how sure the report is.</p>
+      <div class="row">
+        <button id="export-chronicle" class="btn small">Export chronicle (.txt)</button>
+        <label class="check"><input type="checkbox" id="chronicle-tasksonly"> Tasks &amp; orders only</label>
+      </div>
+      <ol id="chronicle-list" class="chronicle"></ol>
+    </div>
+    <div class="card"><h2>Archived operations</h2><ul id="archive-list" class="wire"></ul></div>
+  </section>
+
+  <!-- RECORD -->
+  <section data-panel="record" class="panel">
+    <div class="grid-2">
+      <div class="card">
+        <h2>Service record</h2>
+        <p id="rank-line" class="rank"></p>
+        <div id="career-panel"></div>
+        <div id="stats-grid" class="stats-grid"></div>
+        <p class="hint">Measured beyond eliminations: transport, repairs, medical aid, recon, relay work, civilian support and teamwork — the work the world actually keeps.</p>
+      </div>
+      <div class="card">
+        <h2>Appearance — earned, never bought advantage</h2>
+        <p class="hint">Unlocks are cosmetic only: insignia, vehicle paint and accent. Nothing paid changes an operation's outcome.</p>
+        <div id="cosmetics"></div>
+      </div>
+    </div>
+  </section>
+
+  <!-- SETTINGS -->
+  <section data-panel="settings" class="panel">
+    <div class="grid-2">
+      <div class="card">
+        <h2>Access &amp; comfort</h2>
+        <label class="row">Text size
+          <select id="set-text"><option value="s">Compact</option><option value="m" selected>Standard</option><option value="l">Large</option></select>
+        </label>
+        <label class="check"><input type="checkbox" id="set-contrast"> High contrast</label>
+        <label class="check"><input type="checkbox" id="set-motion"> Reduce motion &amp; weather particles</label>
+        <label class="check"><input type="checkbox" id="set-shake" checked> Camera shake (gentle)</label>
+        <label class="check"><input type="checkbox" id="set-audio"> Radio clicks &amp; completion tone</label>
+        <label class="check"><input type="checkbox" id="set-subtitles" checked> Subtitles / radio text log</label>
+        <label class="check"><input type="checkbox" id="set-3d" checked> Start missions in third-person 3D (V changes view anytime)</label>
+        <label class="row">Your soldier model (3D view, key V)
+          <select id="set-assets"><option value="procedural" selected>Procedural detailed rig (adapts to wounds/aim)</option><option value="authored">Authored GLB soldier (Vanguard, real walk/run clips)</option></select>
+        </label>
+        <p class="hint">Authored mode loads a licensed real-time model through the asset pipeline (`src3d/assets.js`); any failure falls back to the procedural soldier automatically.</p>
+        <p class="hint">Controls are WASD/arrows + on-screen touch pad. Important information never relies on colour or sound alone, and long operations never require staying online.</p>
+      </div>
+      <div class="card">
+        <h2>World &amp; data</h2>
+        <p class="hint">Your campaign is saved on this device (server-ready schema in <code>supabase/schema.sql</code> for the persistent-server build). The world advances while you are away, capped so a weekend away is a briefing, not a loss.</p>
+        <div class="row">
+          <button id="btn-export-save" class="btn small">Export save (.json)</button>
+          <button id="btn-reset" class="btn small danger">Reset campaign</button>
+        </div>
+        <h3>Radio channels</h3>
+        <label class="check"><input type="checkbox" id="ch-squad" checked> Squad channel</label>
+        <label class="check"><input type="checkbox" id="ch-region" checked> Regional updates</label>
+        <label class="check"><input type="checkbox" id="ch-command" checked> Command announcements</label>
+      </div>
+    </div>
+  </section>
+</main>
+
+<footer>
+  <p>WORLD WAR 4: THE WAR is a fictional game prototype built from the 90-page production prompt in this repository.
+     All factions, places and equipment are invented. Combat is fictionalised and non-graphic: the score that matters is a working city.</p>
+  <p id="foot-save">Saved locally · <button id="btn-save-now" class="linkbtn">Save now</button></p>
+</footer>
+
+<!-- Briefing / return / debrief modal -->
+<div id="modal-backdrop" class="backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="modal-title">
+  <div class="modal">
+    <h2 id="modal-title">Briefing</h2>
+    <div id="modal-body"></div>
+    <div class="modal-actions">
+      <button id="modal-close" class="btn primary">Understood</button>
+      <button id="modal-action" class="btn hidden">Deploy to recommended assignment</button>
+    </div>
+  </div>
+</div>
+
+<script type="module" src="src/app.js"></script>
+</body>
+</html>
