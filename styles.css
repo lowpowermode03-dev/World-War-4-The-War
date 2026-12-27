@@ -178,3 +178,35 @@ footer{border-top:1px solid var(--line);color:var(--muted);font-size:.85rem;padd
   .brand small{display:none}
 }
 @media (prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
+
+/* global crisis layer */
+.crisis-strip{margin-top:.7rem;border-top:1px dashed var(--line);padding-top:.6rem;font-size:.88rem;color:var(--muted)}
+.crisis-strip b{color:var(--amber)}
+.timeline{list-style:none;margin:.4rem 0;padding:0}
+.timeline li{padding:.5rem .7rem;border-left:3px solid var(--line);margin-bottom:.4rem;background:var(--card2);border-radius:0 9px 9px 0;color:var(--muted)}
+.timeline li.done{border-left-color:var(--green);color:var(--ink)}
+.timeline li.next{border-left-color:var(--amber);color:var(--ink)}
+.world-stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:.6rem;margin:.6rem 0}
+.posture-ladder{display:flex;gap:.4rem;flex-wrap:wrap;margin:.4rem 0}
+.posture-chip{border:1px solid var(--line);background:var(--bg2);border-radius:9px;padding:.35rem .6rem;font-size:.85rem;color:var(--muted)}
+.posture-chip.lit{border-color:var(--red);color:#ffb59e;font-weight:800;background:#2b140d}
+.posture-chip.calm{border-color:var(--green);color:var(--green);font-weight:700}
+.incident{border:2px solid var(--red);background:#2b140d;border-radius:12px;padding:.8rem 1rem;margin-top:.7rem}
+body.hc .incident{background:#1a0505}
+.incident h3{color:#ffb59e;margin-top:0}
+.incident .row{align-items:stretch}
+.majors-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:.6rem}
+.major-card{border:1px solid var(--line);background:var(--card2);border-radius:11px;padding:.65rem .8rem}
+.major-card b{font-size:1.02rem}
+.major-card .hint{margin:.25rem 0}
+.country-list{display:grid;grid-template-columns:repeat(auto-fill,minmax(240px,1fr));gap:.35rem;max-height:460px;overflow:auto;padding-right:.3rem}
+.country-row{display:flex;justify-content:space-between;gap:.5rem;align-items:center;text-align:left;background:var(--card2);border:1px solid var(--line);border-radius:9px;padding:.4rem .6rem;cursor:pointer;font-size:.9rem}
+.country-row:hover{border-color:var(--amber)}
+.country-row.selected{border-color:var(--amber);background:#2a2113}
+.country-row .c-name{font-weight:700}
+.country-row .c-sub{color:var(--faint);font-size:.75rem;display:block}
+.stance-chip{white-space:nowrap;font-size:.75rem;border:1px solid var(--line);border-radius:99px;padding:.1rem .45rem}
+.wdot{cursor:pointer}
+.wdot:hover{opacity:.75}
+.wdot:focus{outline:none}
+.bar.sm{width:64px;height:.45rem}

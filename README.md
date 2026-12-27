@@ -35,12 +35,33 @@ Your campaign saves automatically on this device. Close the tab, come back tomor
 the world will have advanced (capped catch-up), and you'll get a "while you were away"
 briefing instead of a reset.
 
+## Opening scenario — a global crisis, every country in play
+
+The campaign opens with a **fictional Indian invasion of Bangladesh**. Dhaka appeals to China; India
+deepens an intelligence/technology/diplomatic partnership with Israel; Iran enters on its own track.
+From there the crisis is genuinely global: **all 197 represented countries** (see `src/countries.js`)
+have governments, fictional leadership, economies, stances and decision-making, and they join blocs,
+mediate, sanction, evacuate or stay neutral *dynamically* as the week develops. Open the **Global
+Crisis** tab to watch alignment waves, support mediation/aid/statement initiatives country by country,
+and manage the strategic layer:
+
+- **Crisis level, market panic and humanitarian need** move with world events and your field work.
+- **Nuclear deterrence is simulated at the strategic level only** — nine nuclear-armed states with
+  abstract deterrent indices and alert postures (Routine → Maximum alert) driven by the crisis.
+  Near-launch incidents (false alarms, misread alerts) give you hours to choose stand-downs,
+  statements, hotlines or emergency mediation. Let postures sit at maximum through an extreme crisis
+  and deterrence can fail catastrophically — fallout zones, worldwide economic shock, a forced
+  ceasefire. The system is built so restraint wins.
+- **Persistence extends worldwide:** governments keep deciding while you're offline, and the Chronicle
+  records every intervention, summit and stand-down.
+
 ## What's inside
 
 | Path | What it is |
 |---|---|
 | `index.html`, `styles.css` | Operations Room, Operational Map, Tactical view, War Chronicle, Service Record, Access & Settings |
 | `src/sim.js` | The persistent campaign simulation: 12 regions × (control, services, supplies, stability, morale, weather), fronts, assignments, outcomes — pure logic, testable in Node |
+| `src/countries.js` | All 197 represented countries (continent, population, capital, nuclear-armed flags) feeding the global crisis layer |
 | `src/app.js` | UI + tactical layer (squad AI, civilians, patrols, truck, weather/day-night rendering, radio net, accessibility settings) |
 | `supabase/schema.sql` | Server-authoritative persistence schema for the production build (campaigns, regions, player records, idempotent action log, chronicle) |
 | `docs/SPEC_MAP.md` | Page-by-page map from the 90-page prompt to what's playable now vs. the AAA production roadmap |
@@ -57,8 +78,8 @@ briefing instead of a reset.
 
 ## Status
 
-Playable prototype (`v0.1.0`), single-player with AI formations standing in for the
-wider war. The production roadmap — 3D vertical slice → persistent-server public test →
+Playable prototype (`v0.2.0`), single-player with AI formations and 197 simulated
+countries standing in for the wider war. The production roadmap — 3D vertical slice → persistent-server public test →
 full-scale launch — is in [`docs/SPEC_MAP.md`](docs/SPEC_MAP.md#production-roadmap-pages-83-85-implemented-as-process).
 
 Run the tests:

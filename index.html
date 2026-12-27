@@ -30,10 +30,11 @@
 <div class="hero">
   <div class="hero-text">
     <p class="kicker">A persistent war, not a match lobby</p>
-    <h1>Seven days. Four theaters.<br>One world that remembers.</h1>
-    <p class="lede">This operation runs for seven simulated days across a fictional continent — and it keeps moving
-      while you are away. Deliver supplies, repair what people depend on, aid civilians, survey the picture.
-      Every contribution changes the map, and the map keeps the change when you return.</p>
+    <h1>Fictional invasion. Global crisis.<br>Every country decides.</h1>
+    <p class="lede">Day 1: a fictional Indian invasion of Bangladesh opens the campaign. Dhaka appeals to China;
+      India turns to Israel; Iran enters; and all 197 represented countries choose sides, mediate, sanction, evacuate or stay out —
+      while the world keeps moving for seven simulated days, even while you are away. Nuclear deterrence is simulated at the
+      strategic level: alerts, near-launch incidents and diplomacy can still pull everyone back.</p>
     <div class="hero-actions">
       <button id="btn-continue" class="btn primary">Continue the operation</button>
       <button id="btn-briefing" class="btn">Read the briefing</button>
@@ -44,6 +45,7 @@
   <div class="hero-card" aria-label="Operation objectives">
     <h2>Operation objectives</h2>
     <ul id="objectives" class="objectives"></ul>
+    <div id="crisis-strip" class="crisis-strip" role="status"></div>
     <p class="hint">Objectives evolve with the world — if a route is cut or a service restored, the Chronicle says why.</p>
   </div>
 </div>
@@ -51,6 +53,7 @@
 <nav class="tabs" aria-label="Game sections">
   <button data-view="ops" class="tab active">Operations Room</button>
   <button data-view="map" class="tab">Operational Map</button>
+  <button data-view="global" class="tab">Global Crisis <span id="tab-crisis" class="pill">Crisis 38</span></button>
   <button data-view="tactical" class="tab">Tactical — <span id="tab-region">Vess City</span></button>
   <button data-view="chronicle" class="tab">War Chronicle</button>
   <button data-view="record" class="tab">Service Record</button>
@@ -107,6 +110,53 @@
           presence — it drifts gradually and never flips a whole theater at once.</p>
       </div>
       <aside class="card inspector" id="inspector" aria-live="polite"></aside>
+    </div>
+  </section>
+
+  <!-- GLOBAL CRISIS -->
+  <section data-panel="global" class="panel">
+    <div class="card">
+      <h2>Opening scenario — how the world entered the war</h2>
+      <p class="hint">Fictional scenario. Leadership names are stand-ins. Beats fire on the simulation clock whether you are online or not — the timeline shows what has happened and what comes next if no one acts.</p>
+      <ol id="scenario-timeline" class="timeline"></ol>
+    </div>
+    <div class="card alert-card">
+      <h2>Global indicators</h2>
+      <div id="world-stats" class="world-stats"></div>
+      <h3>Strategic alert posture (highest readiness among nuclear-armed states)</h3>
+      <div id="posture-ladder" class="posture-ladder"></div>
+      <p class="hint">Posture is an abstract deterrence simulation — no technical weapons detail. It rises with crisis level and falls with stand-down diplomacy. The goal is that it never reaches the bottom rung.</p>
+      <div id="incident-box"></div>
+    </div>
+    <div class="map-layout">
+      <div class="card">
+        <h2>World — every represented country</h2>
+        <div class="legend">
+          <span><i style="color:#5bc0de">▲</i> India-aligned</span>
+          <span><i style="color:#7fb069">●</i> Bangladesh–China bloc</span>
+          <span><i style="color:#b8a9e8">◆</i> Iran-aligned</span>
+          <span><i style="color:#d7a441">✚</i> Mediator</span>
+          <span><i style="color:#9aa7ba">○</i> Neutral</span>
+          <span>◎ ring = nuclear-armed (in this simulation)</span>
+        </div>
+        <div id="world-map" class="map-wrap"></div>
+        <p class="hint">Stylised stance map — positions are clustered by continent for readability; use the directory to inspect any country.</p>
+        <h3>Major factions</h3>
+        <div id="majors-grid" class="majors-grid"></div>
+      </div>
+      <aside class="card inspector" id="country-inspector" aria-live="polite"></aside>
+    </div>
+    <div class="card">
+      <h2>Country directory — all 197 represented states</h2>
+      <div class="row">
+        <label>Search <input id="country-search" type="search" placeholder="Country or capital…"></label>
+        <label>Continent <select id="country-continent">
+          <option value="">All continents</option><option>Africa</option><option>Asia</option>
+          <option>Europe</option><option>North America</option><option>South America</option><option>Oceania</option>
+        </select></label>
+        <span id="country-count" class="pill"></span>
+      </div>
+      <div id="country-list" class="country-list"></div>
     </div>
   </section>
 

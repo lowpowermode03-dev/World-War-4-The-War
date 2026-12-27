@@ -2,6 +2,8 @@
 // Pure logic, no DOM. Usable in the browser (ES module) and in Node tests.
 // All factions, places, units and equipment here are fictional.
 
+import { COUNTRIES_SEED } from "./countries.js";
+
 export const clamp = (v, lo = 0, hi = 100) => Math.max(lo, Math.min(hi, v));
 export const avg = (arr) => (arr.length ? arr.reduce((a, b) => a + b, 0) / arr.length : 0);
 
@@ -147,6 +149,316 @@ export const regionById = (state, id) => state.regions.find((r) => r.id === id);
 export const servicesAvg = (r) => avg(Object.values(r.infra));
 export const suppliesAvg = (r) => avg(Object.values(r.supplies));
 
+
+// ---- Global crisis layer: every country, diplomacy, nuclear deterrence ---
+// Strategic-level simulation only. Arsenals are abstract deterrent indices;
+// there is no technical weapons information anywhere in this layer, and the
+// systems are designed so restraint and diplomacy are the winning moves.
+
+export const MAJORS = [
+  { id: "india", name: "India", leader: "Prime Minister Asha Menon (fictional stand-in)", trait: "Security-focused",
+    objective: "Achieve its stated aims in Bangladesh while preventing a wider crisis; deepen the Israel partnership." },
+  { id: "bangladesh", name: "Bangladesh", leader: "Prime Minister Farhana Rahman (fictional stand-in)", trait: "Determined, civilian-first",
+    objective: "Defend sovereignty, protect civilians, and sustain international military, economic and diplomatic support." },
+  { id: "china", name: "China", leader: "Premier Chen Wei (fictional stand-in)", trait: "Deliberate, deterrence-minded",
+    objective: "Support Bangladesh, deter escalation on its periphery, and shape a stable regional order." },
+  { id: "israel", name: "Israel", leader: "Prime Minister Noa Bar-On (fictional stand-in)", trait: "Partnership-driven",
+    objective: "Provide intelligence, technology and diplomatic support to India while guarding its own security priorities." },
+  { id: "iran", name: "Iran", leader: "President Reza Karimi (fictional stand-in)", trait: "Strategic opportunist",
+    objective: "Expand strategic partnerships, counter rival blocs, and avoid a direct clash with the great powers." },
+];
+
+export const STANCES = {
+  india: { label: "India-aligned bloc", glyph: "▲", color: "#5bc0de" },
+  bangladesh: { label: "Bangladesh–China support bloc", glyph: "●", color: "#7fb069" },
+  iran: { label: "Iran-aligned", glyph: "◆", color: "#b8a9e8" },
+  mediator: { label: "Mediator", glyph: "✚", color: "#d7a441" },
+  neutral: { label: "Neutral / nonaligned", glyph: "○", color: "#9aa7ba" },
+};
+
+export const POSTURES = { 5: "Routine", 4: "Elevated readiness", 3: "Heightened alert", 2: "Severe crisis posture", 1: "Maximum alert" };
+export const postureName = (l) => POSTURES[l] || "Routine";
+
+export const SCENARIO_BEATS = [
+  { h: 2, conf: 84, text: "FICTIONAL OPENING: a large-scale Indian invasion of Bangladesh is confirmed. Dhaka declares a national emergency and border communities begin evacuating." },
+  { h: 6, conf: 90, text: "Bangladesh's government formally requests urgent military, economic and diplomatic support from China. Beijing says it is 'gravely concerned' and reviewing its response." },
+  { h: 12, conf: 86, text: "China announces a support package for Bangladesh (logistics, medical and economic assistance in this simulation). New Delhi protests, calling it interference." },
+  { h: 18, conf: 88, text: "India and Israel announce an expanded partnership covering intelligence sharing, technology and diplomatic backing. Tehran calls it a destabilising alignment." },
+  { h: 26, conf: 85, text: "Iran enters the crisis: it announces strategic partnerships and a support track of its own, warning against 'unilateral border changes' and widening the crisis beyond South Asia." },
+  { h: 38, conf: 92, text: "The UN Security Council holds an emergency session. Aid corridors into Bangladesh are demanded; dozens of governments declare positions within hours." },
+  { h: 54, conf: 89, text: "Sanctions and export-control warnings spread. Energy and grain markets whipsaw as governments link trade to the crisis." },
+  { h: 78, conf: 80, text: "A backchannel mediation track opens. Several governments quietly offer to host talks; public positions remain hard." },
+  { h: 120, conf: 82, text: "Crisis diplomats push for a monitored ceasefire framework as humanitarian corridors expand — the war's future now turns on choices, not momentum." },
+];
+
+const INCIDENT_TYPES = [
+  "A warning-system false alarm in the crisis zone is misread for several minutes as a possible incoming strike. (Simulated near-launch incident — channels are checking.)",
+  "A border air-defence alert is briefly mistaken for a wider escalation by the other side.",
+  "A naval exercise crosses an agreed notification line during a night of heightened alerts.",
+  "An intrusion into a warning network is detected and contained; attribution is unclear and tempers are short.",
+];
+const LEADER_FIRST = ["Amara","Lukas","Priya","Mateo","Elin","Yusuf","Ingrid","Carlos","Mei","Tomasz","Aisha","Bjorn","Sofia","Omar","Nadia","Henrik","Lucia","Emeka","Anke","Rodrigo"];
+const LEADER_LAST = ["Silva","Haddad","Novak","Mensah","Kowalski","Rahman","Bergstrom","Okafor","Tanaka","Nowak","Ferrara","Azizi","Lindqvist","Moreau","Petrov","Hassan","Varga","Elmi","Santos","Kaur"];
+const GOVTS = ["Parliamentary republic","Presidential republic","Constitutional monarchy","Federal republic","Parliamentary monarchy","Unitary republic","Multi-party democracy","Coalition government"];
+const TRAITS = ["Cautious","Pragmatic","Reformist","Security-focused","Economic-first","Humanitarian-minded","Non-interventionist","Mediation-minded"];
+const DECISIONS = {
+  india: ["Coordinating support for the India-aligned track","Debating further measures","Seeking international backing for its position"],
+  bangladesh: ["Sending assistance to Bangladesh and hosting refugees","Pressing for a monitored ceasefire","Supplying the relief corridor effort"],
+  iran: ["Building its own partnership track","Mediating where it helps its position","Warning rivals against escalation"],
+  mediator: ["Hosting quiet talks","Drafting a de-escalation framework","Coordinating humanitarian pledges"],
+  neutral: ["Staying neutral in public, trading carefully with all sides","Watching borders and markets","Debating sanctions vs. engagement"],
+};
+const MAJOR_REL = {
+  india:      { india: 100, bangladesh: -55, china: -30, israel: 55, iran: -25 },
+  bangladesh: { india: -55, bangladesh: 100, china: 45, israel: -20, iran: 10 },
+  china:      { india: -30, bangladesh: 45, china: 100, israel: -5, iran: 30 },
+  israel:     { india: 55, bangladesh: -20, china: -5, israel: 100, iran: -60 },
+  iran:       { india: -25, bangladesh: 10, china: 30, israel: -60, iran: 100 },
+};
+export function bumpMajorRel(state, a, b, d) {
+  const w = state.world; if (!w) return;
+  w.majorRelations[a][b] = clamp(w.majorRelations[a][b] + d, -100, 100);
+  w.majorRelations[b][a] = clamp(w.majorRelations[b][a] + d, -100, 100);
+}
+export const countryById = (state, id) => state.world?.countries.find((c) => c.id === id);
+function hashStr(s) { let h = 2166136261; for (const c of String(s)) { h ^= c.charCodeAt(0); h = Math.imul(h, 16777619); } return (h >>> 0); }
+
+const INITIAL_STANCE = {
+  india: ["india", 98], bangladesh: ["bangladesh", 96], china: ["bangladesh", 74],
+  israel: ["india", 66], iran: ["iran", 62], pakistan: ["bangladesh", 38],
+  "united-states": ["mediator", 44], "united-kingdom": ["mediator", 36], france: ["mediator", 34],
+  russia: ["neutral", 40], "north-korea": ["neutral", 30], japan: ["neutral", 32],
+  singapore: ["mediator", 36], qatar: ["mediator", 44], turkey: ["mediator", 38],
+  "saudi-arabia": ["mediator", 36], maldives: ["bangladesh", 34], nepal: ["neutral", 28],
+  "sri-lanka": ["neutral", 24], australia: ["neutral", 30], germany: ["neutral", 28],
+};
+const MAJOR_LEADERS = Object.fromEntries(MAJORS.map((m) => [m.id, m.leader]));
+
+export function initWorld(state) {
+  if (state.world) return state.world;
+  const countries = COUNTRIES_SEED.map((c) => {
+    const h = hashStr(c.id);
+    const [stance, inv] = INITIAL_STANCE[c.id] || ["neutral",
+      Math.round((c.continent === "Asia" ? 12 : c.continent === "Europe" ? 7 : c.continent === "Africa" ? 5 : 6) + (h % 13))];
+    const rel = { india: (h % 61) - 25, bangladesh: ((h >> 3) % 61) - 25, china: ((h >> 5) % 61) - 25, israel: ((h >> 7) % 61) - 25, iran: ((h >> 9) % 61) - 25 };
+    if (stance === "india") { rel.india += 35; rel.israel += 25; rel.china -= 15; rel.bangladesh -= 20; }
+    if (stance === "bangladesh") { rel.bangladesh += 35; rel.china += 25; rel.india -= 15; }
+    if (stance === "iran") { rel.iran += 40; rel.china += 10; }
+    if (stance === "mediator") { for (const k of Object.keys(rel)) rel[k] += 8; }
+    const mil = c.nuclear ? 72 + (h % 24) : clamp(Math.round(Math.log10(c.pop * 1000 + 10) * 12 + (h % 18)), 4, 78);
+    return {
+      ...c, stance, involvement: inv,
+      government: GOVTS[h % GOVTS.length],
+      leader: MAJOR_LEADERS[c.id] || `${LEADER_FIRST[h % LEADER_FIRST.length]} ${LEADER_LAST[(h >> 4) % LEADER_LAST.length]}`,
+      trait: TRAITS[(h >> 6) % TRAITS.length],
+      economy: 48 + (h % 42), stability: 42 + ((h >> 2) % 48), military: mil,
+      relations: rel,
+      nuclear: c.nuclear ? { deterrent: 52 + (h % 45), posture: (c.id === "india" || c.id === "china") ? 3 : 4,
+        doctrine: "Strategic deterrence (abstract simulation)", authority: "National command authority — fictional chain" } : null,
+      lastActionSim: -(10 ** 9),
+      decision: DECISIONS[stance][h % DECISIONS[stance].length],
+    };
+  });
+  state.world = {
+    countries, crisis: 38, marketPanic: 18, economyShock: 8, humanitarian: 22,
+    extremeHours: 0, usedNuclear: false, pendingIncident: null, incidentSeq: 0, summits: 0,
+    majorRelations: structuredClone(MAJOR_REL),
+  };
+  addEvent(state, "world", `Global crisis world initialised: ${countries.length} countries represented, each with its own government, leadership, economy, stance and decision-making. Deterrence postures are being watched.`, null, 90);
+  return state.world;
+}
+
+export function globalPosture(state) {
+  if (!state.world) return 5;
+  const posts = state.world.countries.filter((c) => c.nuclear).map((c) => c.nuclear.posture);
+  return posts.length ? Math.min(...posts) : 5;
+}
+export function involvedCount(state) {
+  return state.world ? state.world.countries.filter((c) => c.involvement >= 55).length : 0;
+}
+
+export function applyDiplomacyAction(state, countryId, action) {
+  const w = state.world; if (!w) return { ok: false, error: "World layer not initialised." };
+  const c = countryById(state, countryId);
+  if (!c) return { ok: false, error: "Unknown country." };
+  if (state.simMinutes - c.lastActionSim < 12 * 60) return { ok: false, error: `${c.name}'s cabinet needs time before another initiative (about ${(12 * 60 - (state.simMinutes - c.lastActionSim)) / 60} sim-hours).` };
+  const bonus = (state.player.role === "command" || state.player.role === "comms") ? 1.3 : 1;
+  let summary = "";
+  if (action === "mediate") {
+    w.crisis = clamp(w.crisis - 2 * bonus); c.stance = "mediator";
+    c.involvement = Math.max(10, c.involvement - 8 * bonus);
+    for (const m of ["india", "bangladesh", "china", "israel", "iran"]) c.relations[m] = clamp(c.relations[m] + 3);
+    w.summits += 1;
+    summary = `${state.player.callsign} backed a mediation track with ${c.name}. Talks channels opened; crisis pressure eased.`;
+  } else if (action === "aid") {
+    c.economy = clamp(c.economy + 6 * bonus); c.stability = clamp(c.stability + 5 * bonus);
+    w.humanitarian = clamp(w.humanitarian - 2 * bonus); w.crisis = clamp(w.crisis - 0.8 * bonus);
+    if (c.stance === "neutral" && c.involvement < 40) c.stance = "mediator";
+    summary = `${state.player.callsign} coordinated a humanitarian support package for ${c.name} — food, medical and shelter aid in simulation terms.`;
+  } else if (action === "statement") {
+    c.involvement = Math.max(5, c.involvement - 10 * bonus); w.crisis = clamp(w.crisis - 1 * bonus);
+    c.stability = clamp(c.stability + 2);
+    summary = `${c.name} issued a public de-escalation statement after your liaison work. Its direct involvement cools.`;
+  } else return { ok: false, error: "Unknown diplomatic action." };
+  c.lastActionSim = state.simMinutes;
+  c.decision = DECISIONS[c.stance][state.tickCount % DECISIONS[c.stance].length];
+  state.player.stats.diplomacy = (state.player.stats.diplomacy || 0) + 1;
+  state.player.stats.teamwork += 2;
+  addEvent(state, "diplomacy", summary, null, 88);
+  return { ok: true, summary, country: c };
+}
+
+export function resolveIncident(state, choice) {
+  const w = state.world; if (!w || !w.pendingIncident) return null;
+  const inc = w.pendingIncident; w.pendingIncident = null;
+  let summary = "";
+  if (choice === "standdown") {
+    w.crisis = clamp(w.crisis - 8); bumpMajorRel(state, "india", "china", 6); 
+    bumpMajorRel(state, "china", "iran", 2);
+    summary = "Stand-down backchannel used: both capitals confirmed 'no launch, no first move in this incident'. The false alarm is stood down and the crisis level falls.";
+  } else if (choice === "statement") {
+    w.crisis = clamp(w.crisis - 4); w.marketPanic = clamp(w.marketPanic - 10); w.economyShock = clamp(w.economyShock - 4);
+    bumpMajorRel(state, "india", "china", 3); bumpMajorRel(state, "bangladesh", "india", 2);
+    for (const c of w.countries) if (c.involvement > 60 && c.stance !== "neutral" && rand(state) < 0.12) c.stance = "mediator";
+    summary = "A joint de-escalation statement landed. Several governments shifted toward mediation and markets steadied a little.";
+  } else if (choice === "hotline") {
+    w.crisis = clamp(w.crisis - 2); w.marketPanic = clamp(w.marketPanic + 4);
+    for (const c of w.countries) if (c.nuclear && (c.id === "india" || c.id === "china" || c.id === "pakistan" || c.id === "united-states" || c.id === "russia")) c.nuclear.posture = clamp(c.nuclear.posture + 1, 1, 5);
+    summary = "Readiness was raised privately while a crisis hotline was opened and tested. The alert itself is clarified — postures ease one step, though markets dislike the optics.";
+  } else if (choice === "mediate") {
+    const ok = rand(state) < 0.68;
+    w.crisis = clamp(w.crisis - (ok ? 8 : 3)); w.summits += 1;
+    bumpMajorRel(state, "india", "china", ok ? 5 : 1); bumpMajorRel(state, "india", "bangladesh", ok ? 3 : 1);
+    summary = ok ? "Emergency mediation convened within hours. Envoys agreed to stand down the incident and reconvene — the most dangerous moment passes."
+      : "Emergency mediation was attempted but parties arrived guarded. The incident is contained, with less trust to show for it.";
+  } else return null;
+  state.player.stats.diplomacy = (state.player.stats.diplomacy || 0) + 1;
+  state.player.stats.teamwork += 2;
+  addEvent(state, "nuclear", `Near-launch incident resolved — ${summary}`, null, 93);
+  return { summary, incident: inc };
+}
+
+function triggerNuclearUse(state, ev) {
+  const w = state.world;
+  w.usedNuclear = true; w.crisis = 100; w.humanitarian = 100; w.marketPanic = 100; w.economyShock = 100;
+  const target = [...state.regions].sort((a, b) => a.control - b.control)[0];
+  target.fallout = true; target.damage = 100; target.displaced = 92; target.control = 35; target.stability = 4; target.morale = 5;
+  for (const k of Object.keys(target.infra)) target.infra[k] = clamp(target.infra[k] * 0.15, 2, 20);
+  for (const k of Object.keys(target.supplies)) target.supplies[k] = clamp(target.supplies[k] * 0.2, 0, 20);
+  for (const c of w.countries) { c.economy = clamp(c.economy - 14); c.stability = clamp(c.stability - 9); if (["india","china","bangladesh","israel","iran"].includes(c.id)) c.involvement = 100; }
+  state.outcome = "Global catastrophe — imposed ceasefire";
+  state.outcomeScore = 0;
+  ev("nuclear", `CATASTROPHE (simulated): deterrence failed and a fictional strategic strike devastated the area around ${target.name}. Fallout, mass displacement and a worldwide humanitarian emergency follow. A ceasefire is imposed by horrified governments. The chronicle records this failure so the next world does better.`, target.id, 99);
+}
+
+function tickWorld(state, events, quiet) {
+  const w = state.world;
+  const ev = (kind, text, regionId = null, conf = 85) => { addEvent(state, kind, text, regionId, conf); events.push(text); };
+  const C = (id) => countryById(state, id);
+
+  // Scripted opening beats (the invasion and the first diplomatic shockwave).
+  for (const beat of SCENARIO_BEATS) {
+    const key = `beat:${beat.h}`;
+    if (state.tickCount < beat.h || state.flags[key]) continue;
+    state.flags[key] = 1;
+    if (beat.h === 2) { w.crisis = clamp(w.crisis + 8); w.humanitarian = clamp(w.humanitarian + 6); if (C("bangladesh")) C("bangladesh").involvement = 97; }
+    if (beat.h === 6) { w.crisis = clamp(w.crisis + 4); if (C("china")) { C("china").involvement = 74; C("china").stance = "bangladesh"; } bumpMajorRel(state, "bangladesh", "china", 8); }
+    if (beat.h === 12) { w.crisis = clamp(w.crisis + 3); bumpMajorRel(state, "india", "china", -6); }
+    if (beat.h === 18) { w.crisis = clamp(w.crisis + 4); if (C("israel")) { C("israel").involvement = 68; C("israel").stance = "india"; } bumpMajorRel(state, "india", "israel", 8); bumpMajorRel(state, "israel", "iran", -6); }
+    if (beat.h === 26) { w.crisis = clamp(w.crisis + 5); if (C("iran")) { C("iran").involvement = 64; C("iran").stance = "iran"; } bumpMajorRel(state, "china", "iran", 5); }
+    if (beat.h === 38) { w.crisis = clamp(w.crisis + 2); for (const c of w.countries) { if (c.continent === "Asia") c.involvement = clamp(c.involvement + 10); else if (c.continent === "Europe" || c.continent === "Africa") c.involvement = clamp(c.involvement + 4); } }
+    if (beat.h === 54) { w.economyShock = clamp(w.economyShock + 12); w.marketPanic = clamp(w.marketPanic + 12); for (const c of w.countries) if (chance(state, 0.3)) c.economy = clamp(c.economy - 5); }
+    if (beat.h === 78) { w.crisis = clamp(w.crisis - 3); w.summits += 1; bumpMajorRel(state, "india", "china", 3); }
+    if (beat.h === 120) { w.crisis = clamp(w.crisis - 2); }
+    ev("world", beat.text, null, beat.conf);
+  }
+
+  // Crisis level drifts toward a target set by major-power involvement and
+  // contested regions; summits and player crisis work pull it back down.
+  const majorInv = ["india", "bangladesh", "china", "israel", "iran"].reduce((a, id) => a + (C(id)?.involvement || 0), 0) / 5;
+  const contested = state.regions.filter((r) => r.control < 60).length;
+  const crisisTarget = clamp(26 + majorInv * 0.42 + contested * 1.4 - (w.summits > 0 ? 3 : 0), 5, 96);
+  w.crisis = clamp(w.crisis + clamp((crisisTarget - w.crisis) * 0.02, -0.3, 0.3));
+  w.economyShock = clamp(w.economyShock + (w.crisis * 0.22 - w.economyShock) * 0.01);
+  const marketTarget = clamp(w.economyShock * 0.55 + w.crisis * 0.3 + majorInv * 0.12, 0, 100);
+  w.marketPanic = clamp(w.marketPanic + (marketTarget - w.marketPanic) * 0.03);
+  const humTarget = clamp(avg(state.regions.map((r) => r.displaced)) * 0.65 + (C("bangladesh")?.involvement || 0) * 0.22, 0, 100);
+  w.humanitarian = clamp(w.humanitarian + (humTarget - w.humanitarian) * 0.02);
+  if (chance(state, w.crisis > 50 ? 0.03 : 0.008)) {
+    w.crisis = clamp(w.crisis - 4); w.summits += 1;
+    bumpMajorRel(state, "india", "china", 2); bumpMajorRel(state, "india", "bangladesh", 2);
+    ev("diplomacy", "A crisis summit concludes with an agreement to keep talking and protect aid corridors. Not peace — but not drift, either.", null, 80);
+  }
+
+  // Every country decides, every hour — slowly, and reversibly.
+  const baseByContinent = { Asia: 30, Europe: 20, Africa: 13, "North America": 18, "South America": 11, Oceania: 16 };
+  for (const c of w.countries) {
+    const isMajor = ["india", "bangladesh", "china", "israel", "iran"].includes(c.id);
+    let target = (baseByContinent[c.continent] ?? 15) + w.crisis * 0.3 + (c.stance === "mediator" ? 8 : 0) + (c.stance === "neutral" ? -4 : 6);
+    if (isMajor) target = c.id === "bangladesh" || c.id === "india" ? 97 : c.id === "china" ? 78 : 68;
+    c.involvement = clamp(c.involvement + clamp((target - c.involvement) * 0.03, -0.18, 0.22));
+    const econTarget = 72 - c.involvement * 0.22 - w.economyShock * 0.22;
+    c.economy = clamp(c.economy + (econTarget - c.economy) * 0.012);
+    c.stability = clamp(c.stability + (c.economy - 55) * 0.008 + (rand(state) - 0.5) * 0.04, 5, 96);
+    if (!isMajor) {
+      if (c.involvement > 58 && (c.stance === "neutral" || c.stance === "mediator") && chance(state, 0.02)) {
+        const top = Object.entries(c.relations).sort((x, y) => y[1] - x[1])[0][0];
+        c.stance = top === "india" || top === "israel" ? "india" : top === "iran" ? "iran" : "bangladesh";
+        c.decision = DECISIONS[c.stance][state.tickCount % DECISIONS[c.stance].length];
+      } else if (c.involvement < 30 && c.stance !== "mediator" && chance(state, 0.012)) {
+        c.stance = chance(state, 0.5) ? "mediator" : "neutral";
+        c.decision = DECISIONS[c.stance][state.tickCount % DECISIONS[c.stance].length];
+      }
+    }
+    if (state.tickCount % 24 === hashStr(c.id) % 24) c.decision = DECISIONS[c.stance][state.tickCount % DECISIONS[c.stance].length];
+    if (c.nuclear) {
+      const ct = w.crisis < 40 ? 5 : w.crisis < 55 ? 4 : w.crisis < 70 ? 3 : w.crisis < 85 ? 2 : 1;
+      const rate = ["india", "china", "pakistan"].includes(c.id) ? 0.12 : 0.07;
+      if (chance(state, rate) && c.nuclear.posture !== ct) c.nuclear.posture += Math.sign(ct - c.nuclear.posture);
+    }
+  }
+
+  // Alignment waves: clusters of states publicly enter the crisis together.
+  if (state.tickCount % 36 === 0 && w.crisis > 45) {
+    const conts = ["Asia", "Asia", "Europe", "Africa", "North America", "Oceania", "South America"];
+    const cont = pick(state, conts);
+    const pool = w.countries.filter((c) => c.continent === cont && !["india", "bangladesh", "china", "israel", "iran"].includes(c.id));
+    const moved = [];
+    for (let i = 0; i < Math.min(6, pool.length); i++) {
+      const c = pick(state, pool);
+      c.involvement = clamp(c.involvement + 9);
+      if (c.involvement > 48 && c.stance !== "mediator") {
+        const top = Object.entries(c.relations).sort((x, y) => y[1] - x[1])[0][0];
+        c.stance = top === "india" || top === "israel" ? "india" : top === "iran" ? "iran" : "bangladesh";
+        c.decision = DECISIONS[c.stance][state.tickCount % DECISIONS[c.stance].length];
+      }
+      if (!moved.includes(c.name)) moved.push(c.name);
+    }
+    if (moved.length) ev("diplomacy", `Alignment wave in ${cont}: ${moved.slice(0, 4).join(", ")}${moved.length > 4 ? " and others" : ""} move into the crisis publicly.`, null, 76);
+  }
+
+  // Near-launch incidents: deterrence under stress, resolved by choices.
+  if (w.pendingIncident) {
+    if (state.simMinutes >= w.pendingIncident.expiresSim) {
+      const inc = w.pendingIncident; w.pendingIncident = null;
+      w.crisis = clamp(w.crisis + 4); bumpMajorRel(state, "india", "china", -4);
+      ev("nuclear", `The incident window closed unresolved: “${inc.type}” — alerts were stood down late and trust is thinner. Crisis level rises.`, null, 88);
+    }
+  } else if (w.crisis >= 66 && state.tickCount > 30 && chance(state, 0.02)) {
+    w.incidentSeq += 1;
+    w.pendingIncident = { id: w.incidentSeq, type: pick(state, INCIDENT_TYPES), startedSim: state.simMinutes, expiresSim: state.simMinutes + 10 * 60 };
+    ev("nuclear", `NEAR-LAUNCH INCIDENT (simulated): ${w.pendingIncident.type} Leaders have hours, not days, to choose a stand-down path. Open the Global Crisis view.`, null, 95);
+  }
+
+  // The unthinkable is only reachable through sustained maximum alert plus
+  // repeated failure to use diplomacy — and it ends the operation at once.
+  if (!w.usedNuclear) {
+    const hot = ["india", "china", "pakistan"].filter((id) => C(id)?.nuclear?.posture === 1).length;
+    if (w.crisis >= 90 && hot >= 2) w.extremeHours += 1; else w.extremeHours = Math.max(0, w.extremeHours - 0.5);
+    if (w.extremeHours >= 8) triggerNuclearUse(state, ev);
+  }
+}
+
 export function createCampaign() {
   const seed = (Date.now() % 2147483647) | 0;
   const state = {
@@ -162,7 +474,7 @@ export function createCampaign() {
       lastRegionId: "vess",
     },
     squad: SQUAD.map((s, i) => ({ ...s, cohesion: 62 + i * 3, status: "Ready" })),
-    assignments: [], chronicle: [], flags: {}, archive: [], tickCount: 0,
+    assignments: [], chronicle: [], flags: {}, archive: [], tickCount: 0, world: null,
   };
   state.regions.forEach((r) => {
     const t = THEATERS[r.theater];
@@ -170,6 +482,7 @@ export function createCampaign() {
     r.weather = state.fronts[r.theater].kind;
     r.forecast = r.weather;
   });
+  initWorld(state);
   addEvent(state, "order", `${OP_NAME} begins. Hold the supply picture together for seven days — then help people rebuild.`, null, 96);
   addEvent(state, "order", "Chain of command: Col. Venn (operations) → squad leads → you. Orders are timestamped in the Chronicle.", null, 96);
   refreshAssignments(state, true);
@@ -243,6 +556,7 @@ export function applyTask(state, assignment, via = "tactical", partialPoints = 3
     case "civilian": r.stability = clamp(r.stability + 6 * mult); r.morale = clamp(r.morale + 6 * mult); r.displaced = clamp(r.displaced - 6 * mult); break;
     case "secure": r.control = clamp(r.control + 9 * mult); r.stability = clamp(r.stability + 3 * mult); r.morale = clamp(r.morale + 2 * mult); break;
   }
+  if (state.world && !state.outcome) { const cr = { secure: 2, civilian: 1.6, comms: 1.4, medical: 1.2, repair: 0.8, delivery: 0.5, recon: 0.7 }[assignment.type] || 0; state.world.crisis = clamp(state.world.crisis - cr * mult); }
   r.boost = clamp(r.boost + 6 * mult);
   const stat = TASK_TYPES[assignment.type]?.stat;
   if (stat) state.player.stats[stat] = (state.player.stats[stat] || 0) + 1;
@@ -335,6 +649,8 @@ export function tickHour(state, quiet = false) {
     if (r.control < 30 && !state.flags[flag("lost")]) { state.flags[flag("lost")] = 1; ev("world", `${r.name} has slipped beyond reliable friendly control. It can still be re-secured — control changes gradually, in both directions.`, r.id, 76); }
     if (r.control > 45) state.flags[flag("lost")] = 0;
   }
+
+  if (state.world) tickWorld(state, events, quiet);
 
   // Fatigue recovers slowly with rest and good supply.
   state.player.fatigue = clamp(state.player.fatigue - 0.25);

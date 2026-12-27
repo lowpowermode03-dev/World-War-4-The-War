@@ -1,11 +1,11 @@
 {
   "name": "world-war-4-the-war",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
-  "description": "WORLD WAR 4: THE WAR — persistent seven-day fictional war prototype (playable in the browser)",
+  "description": "WORLD WAR 4: THE WAR \u2014 persistent seven-day fictional war prototype (playable in the browser)",
   "type": "module",
   "scripts": {
-    "test": "node tests/sim.smoke.mjs",
+    "test": "node tests/sim.smoke.mjs && node tests/world.smoke.mjs",
     "start": "python3 -m http.server 8000 --bind 0.0.0.0"
   }
 }

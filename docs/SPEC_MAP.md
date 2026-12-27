@@ -71,3 +71,29 @@ about the split: a browser prototype cannot be a photorealistic shipped MMO, so 
 2. **First public test:** controlled population against the persistent backend; measure reconnection, pacing and comprehension — not raw counts (page 85).
 3. **Scale-out:** remaining theaters, maritime/air systems only where they serve the simulation, localization, anti-cheat/privacy review, long-duration QA (page 65).
 4. **Live ops:** coherent expansions on the same map and chronicle (page 68); new players always get a late-join briefing, never a homework assignment.
+
+
+---
+
+## Addendum — the global scenario brief (India/Bangladesh → World War 4, nuclear escalation)
+
+The second brief re-themes the campaign: a fictional Indian invasion of Bangladesh opens it; China,
+Israel and Iran become major factions; every country is represented and can dynamically align,
+mediate or stay neutral; operations remain multi-day and persistent; and nuclear weapons enter as a
+**strategic deterrence simulation** (postures, warnings, authorisation chains in the abstract,
+near-launch incidents, fallout/humanitarian consequences) with no technical weapons detail.
+
+| Brief requirement | Implementation |
+|---|---|
+| Opening invasion of Bangladesh starts the campaign | Scripted-but-simulated beats at sim-hours 2/6/12/18/26/38/54/78/120 (`SCENARIO_BEATS` in `src/sim.js`): invasion confirmed → Bangladesh appeals to China → China support package → India–Israel partnership → Iran enters → UN session → sanctions shock → mediation track |
+| India, Bangladesh, China, Israel, Iran as major factions | `MAJORS` with fictional stand-in leadership, traits and objectives; their mutual relations, involvement and (where applicable) alert postures drive the crisis level |
+| Every country represented; independent decisions | 197 actors in `src/countries.js`, each initialised with government, leader, trait, economy/stability/military indices, relations to all five majors, stance and a rotating current decision; hourly decision loop moves involvement/stance reversibly, plus continent alignment waves |
+| Other countries enter dynamically / change positions | Involvement targets respond to crisis level and continent proximity; states cross into blocs (▲/●/◆), become mediators (✚) or fall back to neutral (○); player diplomacy actions (mediate/aid/statement, 12h cabinet cooldown) shift individual states |
+| Nuclear arsenals, deterrence, escalation, near-launch events | Nine deterrent states with abstract deterrent index + 5-step posture (Routine → Maximum alert) tracking crisis; at crisis ≥ 66, near-launch incidents spawn with a 10 sim-hour decision window (stand-down backchannel / joint statement / readiness+hotline / emergency mediation) — resolving lowers crisis, expiry raises it |
+| Consequences if deterrence fails | Only reachable after sustained crisis ≥ 90 at maximum alert for the India/China/Pakistan postures: a fictional strategic strike leaves a persistent fallout region (collapsed services/supplies, mass displacement), global economic/humanitarian shocks, and an imposed-ceasefire catastrophe ending that is archived — never a reset |
+| Economies, evacuations, news, diplomacy while offline | Economy indices drift with involvement and an economy-shock term; market-panic and humanitarian indicators derive from the world state; all of it ticks (with capped catch-up) while the player is away and lands in the War Chronicle with confidence levels |
+| Persistent week-long global war | Unchanged core: 7 sim-days, saved state, away catch-up, recovery phase / next operation on the same map — now with the full country layer carried in the same save (and a matching `world` table in the production schema roadmap) |
+
+Balance intent (verified by `tests/world.smoke.mjs`): an unattended week ends in a *prolonged
+crisis*, not catastrophe; player field work and diplomacy measurably pull the crisis level down;
+deterrence failure requires forcing every safeguard down. Restraint is the optimal strategy.

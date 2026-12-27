@@ -2,6 +2,7 @@ import {
   createCampaign, beginNextOperation, tickHour, refreshAssignments, applyTask,
   regionById, globalObjectives, formatClock, phaseName, servicesAvg, suppliesAvg,
   ROLES, TASK_TYPES, THEATERS, ROUTES, RANK_LADDER, rankFor, unlockedCosmetics, OP_NAME,
+  initWorld, MAJORS, STANCES, SCENARIO_BEATS, postureName, globalPosture, involvedCount, countryById, applyDiplomacyAction, resolveIncident,
 } from "./sim.js";
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
@@ -47,7 +48,7 @@ let awayEvents = [], awayHours = 0;
 try {
   const raw = localStorage.getItem(SAVE_KEY);
   if (raw) {
-    state = JSON.parse(raw);
+    state = JSON.parse(raw); initWorld(state);
     const elapsedH = Math.min(AWAY_CAP_H, Math.floor((Date.now() - (state.lastSeenAt || Date.now())) / 1000 / SEC_PER_SIM_HOUR));
     if (elapsedH >= 1 && !state.outcome) {
       awayHours = elapsedH;
@@ -58,6 +59,7 @@ try {
   }
 } catch (e) { state = null; }
 if (!state || state.version !== 1 || !Array.isArray(state.regions)) { state = createCampaign(); freshInstall = true; }
+if (state && !state.world) initWorld(state);
 state.lastSeenAt = Date.now();
 
 function save() {
@@ -68,6 +70,8 @@ window.addEventListener("beforeunload", save);
 document.addEventListener("visibilitychange", () => { if (document.visibilityState === "hidden") save(); });
 
 let selectedRegionId = state.player.lastRegionId || state.assignments[0]?.regionId || "vess";
+let selectedCountryId = "bangladesh";
+let shownIncidentId = 0;
 const radioLog = [];
 let audioCtx = null;
 function tone(f = 660, d = 0.09) {
@@ -129,7 +133,9 @@ function briefingHTML() {
   const worst = [...rs].sort((a, b) => servicesAvg(a) - servicesAvg(b))[0];
   return `<p><b>${esc(state.player.callsign)}</b> — you are one participant in a seven-day fictional war. The world
     runs on the server clock whether you are online or not; people here act, weather moves, supplies are spent.</p>
+    <p><b>Opening scenario (fully fictional):</b> on Day 1 an Indian invasion of Bangladesh opens the campaign. Dhaka appeals urgently to China for military, economic and diplomatic support; India deepens intelligence, technology and diplomatic backing with Israel; Iran enters and builds its own partnerships. Every other country then chooses — join a bloc, mediate, sanction, evacuate, or stay neutral — and can change its mind. Nuclear-armed states are simulated only at the strategic-deterrence level: watch alert postures, resolve near-launch incidents fast, and pull the crisis down. Leadership names are fictional stand-ins.</p>
     <ul>
+      <li><b>Global Crisis tab:</b> 197 represented countries, major-faction cards, alert posture, the incident panel and country-by-country diplomacy (mediate / aid / statement).</li>
       <li><b>This sitting:</b> pick an assignment → deploy to the tactical view → move with WASD, work each marked point with your squad beside you.</li>
       <li><b>Roles:</b> Transport, Engineering, Medical, Comms, Recon, Frontline or Command — every role matters, every role can do every task.</li>
       <li><b>Now:</b> ${held} of ${rs.length} regions firmly held · weakest services in <b>${esc(worst.name)}</b> (${Math.round(servicesAvg(worst))}/100) · ${esc(phaseName(state))}.</li>
@@ -157,6 +163,11 @@ function renderHeader() {
     <div class="hint">${esc(o.desc)}</div>
     <span class="bar ${o.current >= o.target ? "" : "mid"}" style="width:100%"><i style="width:${Math.min(100, (o.current / o.target) * 100)}%"></i></span></li>`).join("");
   $("#btn-newop").classList.toggle("hidden", !state.outcome);
+  if (state.world) {
+    const gp = globalPosture(state);
+    $("#tab-crisis").textContent = `Crisis ${Math.round(state.world.crisis)}`;
+    $("#crisis-strip").innerHTML = `<b>Global crisis level ${Math.round(state.world.crisis)}/100</b> · alert posture: <b>${esc(postureName(gp))}</b> · ${involvedCount(state)} countries deeply involved · market panic ${Math.round(state.world.marketPanic)} · humanitarian need ${Math.round(state.world.humanitarian)}`;
+  }
   $("#away-note").textContent = awayHours ? `While you were away: the world advanced ${awayHours} sim-hour(s). See the briefing summary below.` : "";
 }
 
@@ -309,6 +320,168 @@ function renderInspector() {
   });
 }
 
+
+// ---------------- global crisis layer ----------------
+const WORLD_ANCHORS = {
+  "Africa": [255, 205, 210, 140], "Asia": [665, 125, 280, 140], "Europe": [465, 78, 180, 85],
+  "North America": [120, 100, 190, 110], "South America": [225, 325, 120, 140], "Oceania": [820, 325, 160, 95],
+};
+function hashCode(str) { let h = 2166136261; for (const c of String(str)) { h ^= c.charCodeAt(0); h = Math.imul(h, 16777619); } return h >>> 0; }
+function countryPos(c) {
+  const [cx, cy, w, h] = WORLD_ANCHORS[c.continent] || [480, 210, 700, 300];
+  const x1 = (hashCode(c.id) % 1000) / 1000, y1 = (hashCode(c.id + "y") % 1000) / 1000;
+  return [cx + (x1 - 0.5) * w, cy + (y1 - 0.5) * h];
+}
+function resolveIncidentUI(choice) {
+  const r = resolveIncident(state, choice);
+  if (!r) return;
+  shownIncidentId = state.world.incidentSeq;
+  save(); renderAll(); hideModal();
+  radio("command", r.summary); tone(520, 0.15);
+  showModal("Incident resolved — deterrence held", `<p>${esc(r.summary)}</p><p class="hint">Every stand-down is recorded in the Chronicle and lowers the crisis for everyone, including players who are offline. That is the point of the system: restraint is contagious.</p>`);
+}
+function showIncidentModal(inc) {
+  shownIncidentId = inc.id;
+  const hrs = Math.max(0, Math.round((inc.expiresSim - state.simMinutes) / 60));
+  showModal("⚠ NEAR-LAUNCH INCIDENT — decision required",
+    `<p>${esc(inc.type)}</p>
+     <p>Window to act: <b>${hrs} sim-hour(s)</b>. If it lapses, crisis rises and trust thins. Choices are strategic and fictional — this is deterrence management, not weapons employment.</p>
+     <div class="row">
+       <button class="btn primary" data-inc-choice="standdown">Send stand-down backchannel</button>
+       <button class="btn" data-inc-choice="statement">Joint de-escalation statement</button>
+       <button class="btn" data-inc-choice="hotline">Raise readiness + open crisis hotline</button>
+       <button class="btn" data-inc-choice="mediate">Convene emergency mediation</button>
+     </div>
+     <p class="hint">Closing this dialog keeps the incident open in the Global Crisis panel until its window ends.</p>`);
+  $$("[data-inc-choice]", $("#modal-body")).forEach((b) => b.addEventListener("click", () => resolveIncidentUI(b.dataset.incChoice)));
+}
+function selectCountry(id) { selectedCountryId = id; renderGlobal(); }
+
+function renderGlobal() {
+  const w = state.world; if (!w) return;
+  const gp = globalPosture(state);
+  const box = (v, label) => `<div class="stat-box"><b>${Math.round(v)}</b>${label}<div style="margin-top:.3rem">${barHTML(v, "")}</div></div>`;
+  $("#world-stats").innerHTML =
+    box(w.crisis, "Crisis level /100") +
+    `<div class="stat-box"><b>${involvedCount(state)} / ${w.countries.length}</b>Countries deeply involved<br><span class="hint">involvement ≥ 55</span></div>` +
+    box(w.marketPanic, "Market panic /100") +
+    box(w.humanitarian, "Humanitarian need /100") +
+    `<div class="stat-box"><b>${w.summits}</b>Crises summits &amp; mediation tracks<br><span class="hint">diplomacy is a system, not a cutscene</span></div>`;
+  $("#posture-ladder").innerHTML = [5, 4, 3, 2, 1].map((l) =>
+    `<span class="posture-chip ${l === gp ? (l >= 4 ? "calm" : "lit") : ""}">${l} · ${esc(postureName(l))}${l === gp ? " ← highest now" : ""}</span>`).join("");
+  const inc = w.pendingIncident;
+  $("#incident-box").innerHTML = inc
+    ? `<div class="incident" role="alert"><h3>⚠ Near-launch incident — ${Math.max(0, Math.round((inc.expiresSim - state.simMinutes) / 60))} sim-hour(s) left</h3>
+       <p>${esc(inc.type)}</p>
+       <div class="row">
+         <button class="btn primary" data-inc-choice="standdown">Stand-down backchannel</button>
+         <button class="btn" data-inc-choice="statement">De-escalation statement</button>
+         <button class="btn" data-inc-choice="hotline">Readiness + crisis hotline</button>
+         <button class="btn" data-inc-choice="mediate">Emergency mediation</button>
+       </div></div>`
+    : `<p class="hint" style="margin-top:.6rem">No active near-launch incident. Deterrence channels are quiet — keep them that way by supporting mediation and relief work.</p>`;
+  $$("[data-inc-choice]", $("#incident-box")).forEach((b) => b.addEventListener("click", () => resolveIncidentUI(b.dataset.incChoice)));
+
+  $("#scenario-timeline").innerHTML = SCENARIO_BEATS.map((b) => {
+    const done = !!state.flags[`beat:${b.h}`];
+    const total = 480 + b.h * 60, day = Math.floor(total / 1440) + 1, hh = String(Math.floor((total % 1440) / 60)).padStart(2, "0");
+    const isNext = !done && SCENARIO_BEATS.filter((x) => state.flags[`beat:${x.h}`]).every((x) => x.h <= b.h) && !SCENARIO_BEATS.slice(0, SCENARIO_BEATS.indexOf(b)).some((x) => !state.flags[`beat:${x.h}`]);
+    return `<li class="${done ? "done" : isNext ? "next" : ""}"><b>Day ${day} ${hh}:00</b> — ${esc(b.text)}${done ? " ✓ happened" : isNext ? " ← unfolding" : ""}</li>`;
+  }).join("");
+
+  $("#majors-grid").innerHTML = MAJORS.map((m) => {
+    const c = countryById(state, m.id); if (!c) return "";
+    const st = STANCES[c.stance];
+    return `<div class="major-card"><b>${esc(c.name)}</b> <span class="stance-chip" style="color:${st.color}">${st.glyph} ${esc(st.label)}</span>
+      <div class="hint">${esc(m.leader)} · ${esc(m.trait)}</div>
+      <div class="hint">${esc(m.objective)}</div>
+      <div class="stat-rows">${barHTML(c.involvement, "Involvement")}${barHTML(c.economy, "Economy")}${c.nuclear ? `<span class="sr"><span>Alert posture</span><b>${c.nuclear.posture} · ${esc(postureName(c.nuclear.posture))}</b></span>` : ""}</div>
+      <div class="hint">Now: ${esc(c.decision)}</div>
+      <button class="btn small" data-goto-country="${c.id}">Inspect ${esc(c.name)}</button></div>`;
+  }).join("");
+  $$("[data-goto-country]", $("#majors-grid")).forEach((b) => b.addEventListener("click", () => selectCountry(b.dataset.gotoCountry)));
+
+  const blobs = `
+    <ellipse cx="255" cy="205" rx="120" ry="82" fill="#1d2837" stroke="#33465f"/>
+    <ellipse cx="665" cy="125" rx="150" ry="78" fill="#1d2837" stroke="#33465f"/>
+    <ellipse cx="465" cy="78" rx="98" ry="48" fill="#1d2837" stroke="#33465f"/>
+    <ellipse cx="120" cy="100" rx="102" ry="62" fill="#1d2837" stroke="#33465f"/>
+    <ellipse cx="225" cy="325" rx="66" ry="78" fill="#1d2837" stroke="#33465f"/>
+    <ellipse cx="820" cy="325" rx="88" ry="56" fill="#1d2837" stroke="#33465f"/>
+    <text x="205" y="150" fill="#6b788e" font-size="15" font-weight="700">AFRICA</text>
+    <text x="600" y="62" fill="#6b788e" font-size="15" font-weight="700">ASIA</text>
+    <text x="425" y="40" fill="#6b788e" font-size="14" font-weight="700">EUROPE</text>
+    <text x="55" y="42" fill="#6b788e" font-size="14" font-weight="700">N. AMERICA</text>
+    <text x="172" y="262" fill="#6b788e" font-size="14" font-weight="700">S. AMERICA</text>
+    <text x="770" y="272" fill="#6b788e" font-size="14" font-weight="700">OCEANIA</text>`;
+  const dots = w.countries.map((c) => {
+    const [x, y] = countryPos(c); const st = STANCES[c.stance]; const major = ["india", "bangladesh", "china", "israel", "iran"].includes(c.id);
+    return `${c.nuclear ? `<circle cx="${x}" cy="${y}" r="9" fill="none" stroke="#ffb59e" stroke-width="1.4" stroke-dasharray="3 2"/>` : ""}
+      <text class="wdot" data-country="${c.id}" tabindex="0" role="button" x="${x}" y="${y + 5}" text-anchor="middle" font-size="${major ? 19 : 12}" font-weight="${major ? 800 : 600}" fill="${st.color}" aria-label="${esc(c.name)}, ${esc(st.label)}, involvement ${Math.round(c.involvement)}"><title>${esc(c.name)} — ${esc(st.label)} · involvement ${Math.round(c.involvement)}${c.nuclear ? " · nuclear-armed in this simulation" : ""}</title>${st.glyph}</text>`;
+  }).join("");
+  const mapEl = $("#world-map");
+  mapEl.innerHTML = `<svg viewBox="0 0 960 420" role="group" aria-label="Stylised world stance map. All ${w.countries.length} represented countries shown as shape markers by stance.">${blobs}${dots}</svg>`;
+  $$(".wdot", mapEl).forEach((t) => {
+    t.addEventListener("click", () => selectCountry(t.dataset.country));
+    t.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); selectCountry(t.dataset.country); } });
+  });
+
+  renderCountryList(); renderCountryInspector();
+}
+
+function renderCountryList() {
+  const q = ($("#country-search")?.value || "").toLowerCase().trim();
+  const cont = $("#country-continent")?.value || "";
+  const rows = state.world.countries.filter((c) => (!cont || c.continent === cont) && (!q || c.name.toLowerCase().includes(q) || c.capital.toLowerCase().includes(q)));
+  $("#country-count").textContent = `${rows.length} shown`;
+  $("#country-list").innerHTML = rows.map((c) => {
+    const st = STANCES[c.stance];
+    return `<button class="country-row ${c.id === selectedCountryId ? "selected" : ""}" data-country-row="${c.id}">
+      <span><span class="c-name">${esc(c.name)}${c.nuclear ? " ◎" : ""}</span><span class="c-sub">${esc(c.capital)} · ${esc(c.continent)} · pop ${c.pop >= 1 ? Math.round(c.pop) + "m" : "<1m"} · involvement ${Math.round(c.involvement)}</span></span>
+      <span class="stance-chip" style="color:${st.color}">${st.glyph} ${esc(st.label.split(" ")[0])}</span></button>`;
+  }).join("") || `<p class="hint">No country matches that search.</p>`;
+  $$("[data-country-row]", $("#country-list")).forEach((b) => b.addEventListener("click", () => selectCountry(b.dataset.countryRow)));
+}
+
+function renderCountryInspector() {
+  const c = countryById(state, selectedCountryId); const el = $("#country-inspector");
+  if (!c) { el.innerHTML = `<p class="hint">Select a country.</p>`; return; }
+  const st = STANCES[c.stance];
+  const cooldownH = Math.max(0, Math.round((12 * 60 - (state.simMinutes - c.lastActionSim)) / 60));
+  const relBar = (v) => barHTML(clamp((v + 100) / 2), "");
+  el.innerHTML = `
+    <p class="kicker">${esc(c.continent)} · ${esc(c.capital)}</p>
+    <h2>${esc(c.name)} <span class="stance-chip" style="color:${st.color}">${st.glyph} ${esc(st.label)}</span></h2>
+    <div class="stat-rows">
+      <span class="sr"><span>Government</span><b>${esc(c.government)}</b></span>
+      <span class="sr"><span>Leadership</span><b>${esc(c.leader)}</b></span>
+      <span class="sr"><span>Style</span><span>${esc(c.trait)}</span></span>
+      <span class="sr"><span>Population (sim)</span><span>${c.pop >= 1 ? Math.round(c.pop) + " million" : "under 1 million"}</span></span>
+    </div>
+    <h3>Simulated indices</h3>
+    <div class="stat-rows">${barHTML(c.involvement, "Involvement")}${barHTML(c.economy, "Economy")}${barHTML(c.stability, "Stability")}${barHTML(c.military, "Military capacity (abstract)")}</div>
+    <p class="hint" style="margin-top:.4rem"><b>Current decision:</b> ${esc(c.decision)}</p>
+    ${c.nuclear ? `<h3>Strategic deterrent (abstract)</h3>
+      <div class="stat-rows">${barHTML(c.nuclear.deterrent, "Deterrent index")}${barHTML((6 - c.nuclear.posture) * 20, `Alert posture ${c.nuclear.posture} — ${esc(postureName(c.nuclear.posture))}`)}</div>
+      <p class="hint">${esc(c.nuclear.doctrine)} · ${esc(c.nuclear.authority)}. Prevention and communication are the mechanics that matter here.</p>`
+      : `<p class="hint">Not a nuclear-armed state in this simulation.</p>`}
+    <h3>Relations to the major factions</h3>
+    <div class="stat-rows">${["india", "bangladesh", "china", "israel", "iran"].map((m) => `<span class="sr"><span>${esc(countryById(state, m)?.name || m)}</span><span>${relBar(c.relations[m])} ${Math.round(c.relations[m])}</span></span>`).join("")}</div>
+    <h3>Your diplomacy</h3>
+    <p class="hint">Strategic actions on a 12 sim-hour cabinet cooldown. Command/Comms roles are more effective; anyone can try.</p>
+    <div class="row">
+      <button class="btn small primary" data-diplo="mediate" ${cooldownH > 0 ? "disabled" : ""}>✚ Back mediation</button>
+      <button class="btn small" data-diplo="aid" ${cooldownH > 0 ? "disabled" : ""}>Humanitarian support</button>
+      <button class="btn small" data-diplo="statement" ${cooldownH > 0 ? "disabled" : ""}>De-escalation statement</button>
+    </div>
+    ${cooldownH > 0 ? `<p class="hint">Cabinet resting — next initiative in ${cooldownH} sim-hour(s).</p>` : ""}`;
+  $$("[data-diplo]", el).forEach((b) => b.addEventListener("click", () => {
+    const r = applyDiplomacyAction(state, c.id, b.dataset.diplo);
+    if (!r.ok) { showModal("Cabinet unavailable", `<p>${esc(r.error)}</p>`); return; }
+    save(); renderAll(); radio("command", r.summary); tone(660, 0.1);
+  }));
+}
+
 function renderChronicle() {
   const only = $("#chronicle-tasksonly")?.checked;
   const items = state.chronicle.filter((c) => !only || c.kind === "task" || c.kind === "order" || c.kind === "operation");
@@ -324,7 +497,7 @@ function renderRecord() {
   const rank = rankFor(state.player.stats.tasksCompleted);
   const next = RANK_LADDER.find(([n]) => n > state.player.stats.tasksCompleted);
   $("#rank-line").innerHTML = `Rank: <b>${esc(rank)}</b> · ${state.player.stats.tasksCompleted} tasks completed${next ? ` · next rank at ${next[0]} tasks` : " · senior-most rank earned"}`;
-  const labels = { tasksCompleted: "Tasks completed", deliveries: "Deliveries", repairs: "Repairs", medicalAid: "Medical aid", recon: "Surveys", relayWork: "Relay work", civilianSupport: "Civilian support", routesSecured: "Routes secured", teamwork: "Teamwork", sessions: "Sessions" };
+  const labels = { tasksCompleted: "Tasks completed", deliveries: "Deliveries", repairs: "Repairs", medicalAid: "Medical aid", recon: "Surveys", relayWork: "Relay work", civilianSupport: "Civilian support", routesSecured: "Routes secured", teamwork: "Teamwork", diplomacy: "Diplomacy actions", sessions: "Sessions" };
   $("#stats-grid").innerHTML = Object.entries(labels).map(([k, v]) => `<div class="stat-box"><b>${state.player.stats[k] || 0}</b>${v}</div>`).join("");
   const un = unlockedCosmetics(state);
   const row = (title, key, options, all) => `
@@ -343,7 +516,7 @@ function renderRecord() {
   }));
 }
 
-function renderAll() { renderHeader(); renderOps(); renderMap(); renderInspector(); renderChronicle(); renderRecord(); updateTacHud(); }
+function renderAll() { renderHeader(); renderOps(); renderMap(); renderInspector(); renderGlobal(); renderChronicle(); renderRecord(); updateTacHud(); }
 
 // ---------------- tactical layer ----------------
 const canvas = $("#tac-canvas"), ctx = canvas.getContext("2d");
@@ -669,6 +842,7 @@ setInterval(() => {
       const evs = tickHour(state);
       // surface at most a couple of world events to the radio net
       evs.slice(0, 2).forEach((t) => radio("region", t));
+      if (state.world?.pendingIncident && state.world.pendingIncident.id !== shownIncidentId) showIncidentModal(state.world.pendingIncident);
       if (!before && state.outcome) {
         save(); renderAll();
         showModal(`${esc(state.outcome)} — debrief`, `<p>${esc(state.chronicle[0]?.text || "")}</p>
@@ -687,7 +861,7 @@ setInterval(() => {
     renderHeader();
     // Rebuild panels only when the world actually ticked, so clicks/focus
     // on the map are never stolen between sim-hours.
-    if (ticked && !state.outcome) { renderOps(); renderInspector(); renderChronicle(); if (currentView === "map") renderMap(); }
+    if (ticked && !state.outcome) { renderOps(); renderInspector(); renderGlobal(); renderChronicle(); if (currentView === "map") renderMap(); }
   }
 }, 700);
 
@@ -738,6 +912,9 @@ function download(name, content, type) {
   a.href = URL.createObjectURL(new Blob([content], { type }));
   a.download = name; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 2000);
 }
+
+$("#country-search")?.addEventListener("input", renderCountryList);
+$("#country-continent")?.addEventListener("change", renderCountryList);
 
 // settings wiring
 $("#set-text").addEventListener("change", (e) => { settings.text = e.target.value; saveSettings(); applySettings(); });
