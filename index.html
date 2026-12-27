@@ -183,6 +183,7 @@
         </div>
         <div class="tac-controls">
           <button id="btn-atlas" class="btn small">Pilot Atlas hauler (G)</button>
+            <button id="btn-view3d" class="btn small" title="Cycle render view: 2D tactical → 3D third-person → 3D first-person → cinematic (key V)">3D view: Off</button>
           <button id="squad-mode" class="btn small">Squad order: Follow</button>
           <button id="btn-rest" class="btn small">Rest at HQ</button>
           <button id="btn-return" class="btn small">Return to Operations Room</button>
@@ -191,6 +192,7 @@
       <div class="tac-shell">
         <canvas id="tac-canvas" width="960" height="540" tabindex="0" aria-label="Tactical view. Move with W A S D or arrow keys, hold E to work at a marked point, press F to board the transport truck. Q toggles the fictional pulse carbine, G pilots the Atlas hauler."></canvas>
         <canvas id="gpu-canvas" width="960" height="540" aria-hidden="true"></canvas>
+          <div id="world3d" class="world3d hidden" aria-label="3D battlefield view"></div>
         <div class="touch-ui" aria-hidden="false">
           <div id="joystick" class="joystick"><div class="joy-nub"></div></div>
           <div class="touch-btns">

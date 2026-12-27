@@ -146,3 +146,46 @@ duty staff covers their desk and the Chronicle says so.
   leadership, difficult-condition service, wounds/deaths, clean-or-not
   disciplinary standing, promotion history, medals, qualifications, and
   your memorial record.
+
+
+## v0.4 — 3D battlefield: modelled soldiers, uniforms, cameras (key V)
+
+Press **V** in the tactical view to cycle **2D → third-person → first-person
+→ cinematic**. The simulation never changes — this is a presentation layer
+over the same ground truth (same mud patches, roads, buildings, vehicles,
+pulses, wounds, fatigue).
+
+- **Procedural 3D soldiers** (`src3d/`): full skeletal hierarchies with
+  two-bone IK weapon grips, individually articulated fingers, and gait
+  phase locked to ground speed (no foot-skating). Every soldier is a
+  distinct seeded identity — height, build, skin tone, hair style/colour,
+  beard, scar, age/posture — with eyes, brows, nose, mouth, ears and
+  expressions (focus when aiming, grimace when wounded, blinking).
+- **Faction uniforms**: canvas-generated camouflage (albedo + roughness +
+  weave bump) per faction — Lantern urban, Indian woodland, Bangladeshi
+  jungle, PLA digital pixel pattern, IDF desert, Iranian mix, plus
+  woodland/desert/urban/arctic/jungle for the rest of the world. Role kit:
+  helmets, caps, pilot headsets, vests with pouches, packs with sprung
+  radio antennae, knee pads, boots, gloves, ghillie hood for recon,
+  medic/MP bands — and chest patches carrying flag colours, unit chevron,
+  name tape and your actual rank insignia.
+- **Animation adapts to state**: walk/run/crouch/kneel-to-work/crawl/prone/
+  seated-in-vehicle poses; wounded limp and clutch; fatigue slouch; mud
+  sink and slip with a stumble when you bog a vehicle; uniforms darken
+  with mud exposure and go glossy-wet in rain (poncho appears, flapping).
+- **First-person**: animated sleeve/glove view-model arms holding your
+  selected weapon, with sway, bob and a reload dip on weapon switches.
+  Third-person shows the full rig; cinematic slowly orbits the action.
+- **3D battlefield**: terrain textured with the live road network and the
+  exact mud patches from the physics model; buildings with damage states;
+  modelled truck/APC/tank/helicopter/Atlas (walking legs) /siege platform
+  with spinning rotors, rolling wheels, damage smoke; rain/snow particles,
+  weather fog and lighting, soft shadows, drifting carrier shadow, waving
+  HQ flag. Disabled patrols slump where they shut down.
+
+Honest scope note: these are real-time procedural models rendered by
+Three.js (vendored in `src3d/vendor/`), not scanned/mocap AAA assets —
+photoreal human assets require an engine art pipeline (sculpting, mocap,
+8K PBR sets) that a browser prototype can't include. The layer is built
+so authored GLTF soldiers/vehicles can replace the procedural builders
+behind the same interfaces without touching the simulation.

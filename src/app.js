@@ -111,6 +111,8 @@ function renderRadio() {
 // ---------------- views ----------------
 let currentView = "ops";
 function showView(v) {
+  if (v !== "tactical") $("#world3d")?.classList.add("hidden");
+  else if (mode3d !== "2d") $("#world3d")?.classList.remove("hidden");
   if (tac?.finished && v !== "tactical") tac = null;
   currentView = v;
   $$(".tab").forEach((t) => t.classList.toggle("active", t.dataset.view === v));
@@ -698,6 +700,7 @@ function deployAssignment(assignmentId) {
   radio("region", `${r.name} conditions: ${r.weather}, control ${Math.round(r.control)}. Report age ${r.reportAgeH}h.`);
   radio("squad", `Ground check: mud patches marked dark. Roads grip, mud slides and bogs wheels — the Atlas walker (G, top-right) bridges it on its legs.`);
   canvas.focus({ preventScroll: true });
+  if (mode3d !== "2d" && world3d) world3d.build(tac, state, ROAD_SEGS);
 }
 function pointsDone() { return tac ? tac.points.filter((p) => p.done).length : 0; }
 function updateTacHud() {
@@ -831,6 +834,7 @@ function toggleAtlas() {
   } else tacStatus("Get close to the Atlas walker (top-right) and press G to pilot it.");
 }
 function aimAngleFrom(sx, sy) {
+  if (tac && tac._aim3d != null) return tac._aim3d;
   if (mousePos) return Math.atan2(mousePos.y - sy, mousePos.x - sx);
   const p = tac.player;
   if (tac.atlas.piloted) return tac.atlas.angle;
@@ -900,6 +904,7 @@ function updateTactical(dt) {
     if (veh.bogged > 1.5) {
       const mateNear = tac.mates.some((m) => Math.hypot(m.x - veh.x, m.y - veh.y) < 100);
       if (mateNear) veh.bogged = Math.max(0, veh.bogged - dt * 0.9);
+      if (!tac._bogMsg) tac._stumbleKick = 2.4;
       tac._bogMsg = true;
     }
   } else {
@@ -1331,7 +1336,8 @@ function frame(now) {
     gpu.setWeather(tac.region.weather.toLowerCase(), wi, (tac.region.wind || 10) * 1.2);
     gpu.frame(dt);
   }
-  if (currentView === "tactical") drawTactical();
+  if (mode3d !== "2d" && world3d && tac) { world3d.sync(tac, state, dt); }
+  else if (currentView === "tactical") drawTactical();
   requestAnimationFrame(frame);
 }
 
@@ -1345,6 +1351,7 @@ window.addEventListener("keydown", (e) => {
   if (k === "f" && tac && !e.repeat) toggleTruck();
   if (k === "q" && tac && !e.repeat) toggleWeapon();
   if (k === "g" && tac && !e.repeat) toggleAtlas();
+  if (k === "v" && !e.repeat) cycleView3d();
   if (["1", "2", "3", "4", "5", "6"].includes(key)) { const ids = ["pistol", "assault", "marksman", "mg", "shotgun", "antitank"]; selectWeapon(ids[Number(key) - 1]); }
   if (key === "t" && !e.repeat) toggleGear("thermal");
   if (key === "n" && !e.repeat) toggleGear("nightVision");
@@ -1405,6 +1412,53 @@ $("#btn-atlas")?.addEventListener("click", toggleAtlas);
   bs?.addEventListener("pointerdown", (e) => { e.preventDefault(); shootHold = true; if (tac?.weapon !== "pulse") toggleWeapon(); });
   ["pointerup", "pointerleave", "pointercancel"].forEach((ev) => bs?.addEventListener(ev, () => (shootHold = false)));
 }
+
+// ---- 3D battlefield view (Three.js presentation layer over the same sim) ----
+let mode3d = "2d"; // "2d" | "third" | "first" | "cinematic"
+let world3d = null, World3DClass = null;
+const MODES3D = ["2d", "third", "first", "cinematic"];
+const MODE3D_LABEL = { "2d": "3D view: Off", third: "3D: Third-person", first: "3D: First-person", cinematic: "3D: Cinematic" };
+async function ensureWorld3d() {
+  if (world3d) return world3d;
+  try {
+    const mod = await import("./src3d/world3d.js");
+    World3DClass = mod.World3D;
+    world3d = new World3DClass($("#world3d"));
+    return world3d;
+  } catch (err) {
+    showModal("3D view unavailable", `<p>The 3D layer could not start (${esc(err.message || err)}). The 2D tactical view remains fully playable.</p>`);
+    return null;
+  }
+}
+async function cycleView3d() {
+  if (!tac && mode3d === "2d") { tacStatus("Deploy on an assignment first — then press V for the 3D battlefield."); return; }
+  const next = MODES3D[(MODES3D.indexOf(mode3d) + 1) % MODES3D.length];
+  const btn = $("#btn-view3d");
+  if (next === "2d") {
+    mode3d = "2d";
+    $("#world3d")?.classList.add("hidden");
+    canvas.style.visibility = "visible"; gpuCanvas.style.visibility = "visible";
+    btn.textContent = MODE3D_LABEL[next];
+    tacStatus("2D tactical view. Same war, flatter map. Press V anytime.");
+    radio("squad", "Back to the 2D tactical canvas — the simulation never changed, only the camera.");
+    return;
+  }
+  const w = await ensureWorld3d();
+  if (!w) return;
+  mode3d = next;
+  $("#world3d")?.classList.remove("hidden");
+  canvas.style.visibility = "hidden"; gpuCanvas.style.visibility = "hidden";
+  w.setMode(next);
+  if (tac) w.build(tac, state, ROAD_SEGS);
+  if (btn) btn.textContent = MODE3D_LABEL[next];
+  tacStatus(next === "first" ? "FIRST-PERSON — drag to look, WASD moves, click/G fires your selected weapon. V cycles view."
+    : next === "cinematic" ? "CINEMATIC camera — the squad, the mud, the weather, from outside. V to move on."
+    : "THIRD-PERSON — drag to orbit, wheel to zoom. Your soldier's gait, kit and wounds are simulated live. V cycles view.");
+  radio("squad", next === "first" ? "Through your own eyes now. Gloves, sleeves, emitter — all yours." : "3D battlefield live. Same ground truth, modelled world.");
+  tone(520, 0.08);
+}
+$("#btn-view3d")?.addEventListener("click", () => { cycleView3d(); });
+
 function canvasPoint(e) {
   const rect = canvas.getBoundingClientRect();
   mousePos = { x: (e.clientX - rect.left) * 960 / rect.width, y: (e.clientY - rect.top) * 540 / rect.height };

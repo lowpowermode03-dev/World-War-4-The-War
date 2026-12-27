@@ -127,3 +127,17 @@ deterrence failure requires forcing every safeguard down. Restraint is the optim
 | Specializations with qualifications | 10 specializations gate weapons, vehicles, optics, repairs, lifts, ISR |
 | Service record | Rank timeline, unit, missions, medals, qualifications, leadership, disciplinary standing, memorial record — in Service Record tab |
 | Wounds / POW / death with consequences | `woundPlayer()`: evacuate at ≤35% health (or POW exchange in contested ground), timed recovery via `checkRecovery()` in the hourly tick; refuse-evac → death memorialises the career, replacement starts at Recruit |
+
+
+## Addendum 4 (v0.4) — 3D presentation layer
+
+| Requirement | Implementation |
+| --- | --- |
+| Detailed 3D human characters (identity, faces, hair, beards, scars, body variety) | `src3d/soldier3d.js` + `characters.js`: seeded per-soldier specs (height/bulk/skin/hair/beard/scar/age), modelled faces with expressions/blinking |
+| Authentic faction uniforms & role kit | `src3d/textures.js` camo sets per faction (incl. PLA digital), vests/helmets/caps/headsets/packs/pouches/knee pads/boots/gloves, chest patches with flag/unit/name/rank insignia (`patchTexture`) |
+| Skeletal rigging, IK, fingers | Hierarchical rig; two-bone IK arms to weapon grips (`solveTwoBoneIK`); 4 fingers × 2 joints + thumb per hand, grip curl |
+| Animation adapted to terrain/injury/load | Gait phase from distance/stride (no skating); crouch/kneel-work/crawl/prone/seated; wounded limp+clutch; fatigue slouch; mud sink/slip/stumble from live physics state |
+| Clothing/equipment secondary motion & weathering | Sprung antenna/pack/pouches, poncho flap; mud tint accumulation + wet roughness/darkening driven by weather & mud exposure |
+| First/third/cinematic cameras | Orbit-follow third-person, first-person view-model arms+weapon with sway/reload dip, slow cinematic orbit (key V / button) |
+| PBR-style materials | Procedural albedo + roughness + bump (fabric weave, skin pores, vehicle grime, facades) on `MeshStandardMaterial`, ACES tone mapping, soft shadows |
+| 3D environment & assets | Terrain from live mud/road data, damaged buildings, modelled vehicles (truck/APC/tank/heli/Atlas/siege), weather fog/light/precipitation, smoke, carrier shadow |
