@@ -1,97 +1,55 @@
-// Asset pipeline: manifest integrity, real GLB verification, retarget math.
+// Asset pipeline integrity (post-Babylon migration, engine-neutral):
+// manifest ↔ Soldier.glb on disk, GLB structure, Babylon bundle presence,
+// and proof the Three.js runtime is fully out of the app path.
 import assert from "node:assert/strict";
-import { readFileSync, existsSync, statSync } from "node:fs";
-import * as THREE from "../src3d/vendor/three.module.min.js";
-import { ASSET_MANIFEST, BONE_ALIASES, retargetClip, attachEquipment, makeLOD, fitToHeight } from "../src3d/assets.js";
+import { readFileSync, existsSync, statSync, readdirSync } from "node:fs";
+import { ASSET_MANIFEST, CANONICAL_JOINTS, BONE_ALIASES } from "../src3d/manifest.js";
 
-// --- Manifest points at a real, verified file ---
-const entry = ASSET_MANIFEST.characters.soldier;
-assert.ok(entry, "soldier character registered");
-assert.ok(existsSync(entry.url), `GLB exists at ${entry.url}`);
-assert.equal(statSync(entry.url).size, entry.sizeBytes, "recorded size matches the file on disk");
-assert.ok(entry.license && entry.license.length > 40, "license recorded honestly");
+// --- Manifest ↔ disk ---
+const soldier = ASSET_MANIFEST.characters.soldier;
+assert.ok(soldier, "manifest has characters.soldier");
+assert.equal(soldier.url, "assets/models/Soldier.glb");
+assert.ok(existsSync(soldier.url), "Soldier.glb exists at manifest URL");
+assert.equal(statSync(soldier.url).size, soldier.sizeBytes, "manifest sizeBytes matches file");
+assert.deepEqual([...soldier.animations].sort(), ["Idle", "Run", "Walk"]);
+assert.ok(soldier.license.length > 40, "license/provenance recorded");
 
-const buf = readFileSync(entry.url);
-assert.equal(buf.toString("ascii", 0, 4), "glTF", "GLB magic verified");
-assert.equal(buf.readUInt32LE(4), 2, "GLB version 2");
-const jsonLen = buf.readUInt32LE(12);
-const gltfJson = JSON.parse(buf.toString("utf8", 20, 20 + jsonLen));
-const animNames = gltfJson.animations.map((a) => a.name);
-for (const need of ["Idle", "Walk", "Run"]) assert.ok(animNames.includes(need), `animation ${need} present`);
-const bones = gltfJson.skins.reduce((n, s) => Math.max(n, s.joints.length), 0);
-assert.ok(bones >= 40, `rig has ${bones} bones (full body + fingers)`);
-const nodeNames = new Set((gltfJson.nodes || []).map((n) => n.name));
-assert.ok(nodeNames.has("mixamorig:RightHand"), "right-hand bone present for weapon socket");
-for (const need of entry.animations) assert.ok(animNames.includes(need), `manifest animation ${need} exists in file`);
+// --- Soldier.glb structure (parse glTF JSON chunk directly) ---
+const glb = readFileSync(soldier.url);
+assert.equal(glb.toString("ascii", 0, 4), "glTF", "GLB magic");
+assert.equal(glb.readUInt32LE(4), 2, "GLB version 2");
+const jsonLen = glb.readUInt32LE(12);
+assert.equal(glb.toString("ascii", 16, 20), "JSON", "first chunk is JSON");
+const gltf = JSON.parse(glb.toString("utf8", 20, 20 + jsonLen));
+assert.equal(gltf.asset.version, "2.0");
+assert.ok(gltf.meshes.length >= 1, "GLB has meshes");
+const joints = gltf.skins?.[0]?.joints || [];
+assert.ok(joints.length >= 49, `rigged skeleton present (${joints.length} joints)`);
+const animNames = (gltf.animations || []).map((a) => a.name);
+for (const need of ["Idle", "Walk", "Run"]) assert.ok(animNames.includes(need), `${need} animation embedded`);
 
-// --- Vendored loader has no unresolved bare imports ---
-for (const f of ["src3d/vendor/addons/GLTFLoader.js", "src3d/vendor/addons/BufferGeometryUtils.js"]) {
-  const src = readFileSync(f, "utf8");
-  assert.ok(!/from\s+['"]three['"]/.test(src), `${f} import rewritten to vendored path`);
-  assert.ok(existsSync(f), `${f} present`);
+// --- Joint vocabulary ---
+for (const j of ["hips", "head", "handL", "handR"]) assert.ok(CANONICAL_JOINTS.includes(j), `canonical joint ${j}`);
+assert.equal(BONE_ALIASES.mixamo["mixamorig:RightHand"], "handR", "Mixamo bone aliases map to canonical joints");
+assert.ok(Object.keys(BONE_ALIASES.mixamo).length >= 15, "alias table covers the body chain");
+
+// --- Babylon bundle built and wired ---
+const bundlePath = "src3d/babylon/bundle.js";
+assert.ok(existsSync(bundlePath), "Babylon bundle exists");
+const bundle = readFileSync(bundlePath, "utf8");
+assert.ok(statSync(bundlePath).size > 1_000_000, "bundle is a real engine build (>1 MB)");
+assert.ok(bundle.includes("World3D"), "bundle exports World3D");
+const app = readFileSync("src/app.js", "utf8");
+assert.ok(app.includes('import("../src3d/babylon/bundle.js")'), "app lazy-loads the Babylon bundle");
+
+// --- Three.js fully out of the runtime path ---
+for (const gone of ["src3d/vendor", "src3d/world3d.js", "src3d/soldier3d.js", "src3d/textures.js"]) {
+  assert.ok(!existsSync(gone), `${gone} removed`);
 }
-
-// --- Retargeting: world-delta method moves the target like the source ---
-function buildSource() {
-  const root = new THREE.Group(); root.name = "srcRoot";
-  const hips = new THREE.Bone(); hips.name = "mixamorig:Hips";
-  const arm = new THREE.Bone(); arm.name = "mixamorig:RightArm"; arm.position.set(0.2, 0.5, 0);
-  const fore = new THREE.Bone(); fore.name = "mixamorig:RightForeArm"; fore.position.set(0, -0.3, 0);
-  hips.add(arm); arm.add(fore); root.add(hips);
-  return { root, bones: { "mixamorig:Hips": hips, "mixamorig:RightArm": arm } };
-}
-function buildTarget() {
-  const root = new THREE.Group(); root.name = "tgtRoot";
-  const hips = new THREE.Group(); hips.name = "hips";
-  const upper = new THREE.Group(); upper.name = "upperArmR"; upper.position.set(0.2, 0.5, 0); upper.rotation.x = 0.35; // different rest pose
-  const fore = new THREE.Group(); fore.name = "forearmR"; fore.position.set(0, -0.3, 0);
-  hips.add(upper); upper.add(fore); root.add(hips);
-  return { root, joints: { hips, upperArmR: upper, forearmR: fore } };
-}
-{
-  const src = buildSource();
-  const q0 = new THREE.Quaternion();
-  const q1 = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 0, 1), -1.35);
-  const track = new THREE.QuaternionKeyframeTrack("mixamorig:RightArm.quaternion", [0, 1], [q0.x, q0.y, q0.z, q0.w, q1.x, q1.y, q1.z, q1.w]);
-  const clip = new THREE.AnimationClip("raise", 1, [track]);
-  const tgt = buildTarget();
-  const boneMap = { "mixamorig:Hips": "hips", "mixamorig:RightArm": "upperArmR" };
-  const retargeted = retargetClip({ sourceRoot: src.root, sourceClip: clip, targetRoot: tgt.root, sourceBones: src.bones, targetJoints: tgt.joints, boneMap, THREE });
-  assert.ok(retargeted.tracks.length >= 1, "retarget produced tracks");
-  // play retargeted clip on a fresh target clone and measure world swing
-  const tgt2 = buildTarget();
-  const mixer = new THREE.AnimationMixer(tgt2.root);
-  mixer.clipAction(retargeted).play();
-  const dirAt = (t) => {
-    mixer.setTime(t);
-    tgt2.root.updateMatrixWorld(true);
-    return new THREE.Vector3(0, -1, 0).applyQuaternion(tgt2.joints.upperArmR.getWorldQuaternion(new THREE.Quaternion()));
-  };
-  const d0 = dirAt(0), d1 = dirAt(0.999); // t=1 wraps on a looping clip
-  const angle = THREE.MathUtils.radToDeg(d0.angleTo(d1));
-  assert.ok(Math.abs(angle - 77) < 6, `arm retargeted swing ≈ source swing (got ${angle.toFixed(1)}°, source 77°)`);
-}
-
-// --- Sockets ---
-{
-  const host = new THREE.Group();
-  const item = new THREE.Group();
-  assert.equal(attachEquipment({ back: host }, "back", item), true, "equipment attaches to socket");
-  assert.equal(host.children[0], item);
-  assert.equal(attachEquipment({ back: host }, "nonexistent", item), false, "unknown socket refused");
-}
-
-// --- LOD + fit ---
-{
-  const lod = makeLOD(THREE, [{ distance: 0, object: new THREE.Group() }, { distance: 30, object: new THREE.Group() }]);
-  assert.equal(lod.levels.length, 2, "LOD levels registered");
-  const m = new THREE.Mesh(new THREE.BoxGeometry(1, 3.6, 1));
-  const wrap = new THREE.Group(); wrap.add(m); m.position.y = 1.8;
-  fitToHeight(wrap, 1.8, THREE);
-  const box = new THREE.Box3().setFromObject(wrap);
-  const size = new THREE.Vector3(); box.getSize(size);
-  assert.ok(Math.abs(size.y - 1.8) < 0.02, `fitToHeight normalises to target (got ${size.y.toFixed(2)})`);
-  assert.ok(Math.abs(box.min.y) < 0.02, "feet rest at y=0 after fit");
+const scan = (file) => readFileSync(file, "utf8");
+for (const f of ["src/app.js", ...readdirSync("src3d/babylon").filter((f) => f.endsWith(".js")).map((f) => "src3d/babylon/" + f)]) {
+  const src = scan(f);
+  assert.ok(!/vendor\/three|three\.module|world3d\.js|soldier3d\.js/.test(src), `${f} has no Three.js references`);
 }
 
 console.log("assets smoke tests: all passed");

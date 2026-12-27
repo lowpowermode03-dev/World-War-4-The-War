@@ -226,3 +226,26 @@ next rendering iteration; production stays on the verified Three.js layer
 until the PoC passes in a real browser per the staged plan.
 **Try the PoC:** open `/poc/babylon.html` — same Soldier.glb, PBR ground
 with our roads/mud, tank, shadows, WASD + touch joystick, C for first-person.
+
+## v0.7 — Babylon.js migration executed; Three.js removed
+
+Per the v0.6 decision (directed: "just do it"), the 3D presentation layer is
+now Babylon.js: `src3d/babylon/worldB.js` (scene, vehicles, weather, authored
+GLB via native `SceneLoader`), `soldierB.js` (same gait/IK/weathering math,
+quaternion two-bone IK arms, fingered hands, face/expressions),
+`texturesB.js` (same canvas painters as DynamicTexture + PBRMaterial).
+The app lazy-loads the built bundle `src3d/babylon/bundle.js`
+(2.83 MB raw / 0.67 MB gzip, tree-shaken ESM) with WebGPU→WebGL fallback via
+`EngineFactory`. Simulation (`src/sim.js`, `src/physics.js`), progression,
+factions, equipment and saves are untouched — the engine is invisible above
+`World3D`. Also fixed: the old Three.js loader path (`./src3d/world3d.js`
+from `src/app.js`) resolved to a 404 — the 3D mode had never actually
+loaded in a browser. Three.js files are removed (recoverable from git
+history); `tests/assets.smoke.mjs` now verifies manifest/GLB/bundle
+integrity and that no Three.js reference remains in the runtime path.
+**Honest caveat:** no browser/GPU or iPhone Safari run was possible in the
+build sandbox — verification is build + headless module import + full test
+suite + HTTP serving. First real-device run should watch console errors
+and frame times; if Babylon misbehaves on a given device, the 2D tactical
+view remains fully playable and the PoC at `/poc/babylon.html` exercises
+the same engine paths standalone.

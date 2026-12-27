@@ -1422,7 +1422,7 @@ const MODE3D_LABEL = { "2d": "3D view: Off", third: "3D: Third-person", first: "
 async function ensureWorld3d() {
   if (world3d) return world3d;
   try {
-    const mod = await import("./src3d/world3d.js");
+    const mod = await import("../src3d/babylon/bundle.js");
     World3DClass = mod.World3D;
     world3d = new World3DClass($("#world3d"));
     return world3d;

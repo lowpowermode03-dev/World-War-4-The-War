@@ -180,3 +180,28 @@ PlayCanvas plans/MDN engine overview (playcanvas.com, developer.mozilla.org);
 Godot "Exporting for the Web" official docs; Unity Discussions iOS Safari
 WebGL memory reports (2025); O3DE GitHub discussion #2069 & issue #19082,
 O3DE 26.10 notes. All measurements above were taken in this sandbox.
+
+
+---
+
+## Addendum (v0.7): migration executed
+
+The staged plan above was executed on direction ("just do it"): the
+production 3D layer was ported to Babylon.js behind the existing `World3D`
+contract (same `build`/`sync`/`setMode`/`setAuthoredMode` surface), the app
+now lazy-loads `src3d/babylon/bundle.js` (2.83 MB raw / 0.67 MB gzip,
+tree-shaken ESM via esbuild from `src3d/babylon/entry.js`; rebuild with
+`esbuild --bundle --minify --format=esm` against installed
+`@babylonjs/core` + `@babylonjs/loaders`), and the Three.js runtime files
+were removed after the bundle built, imported headlessly, and all seven
+test suites passed. Rotation conventions were probed headlessly first
+(yaw/leg/weapon signs port 1:1 between the engines), so the pose math in
+`src3d/characters.js` is shared unchanged by both rigs. A pre-existing bug
+was found and fixed during migration: the old dynamic-import path resolved
+to a 404, so the Three.js 3D mode had never loaded in a browser.
+
+**Not yet verified (needs a real device):** actual rendering, FPS, and
+iPhone Safari behavior. The sandbox has no browser/GPU; treat the first
+real run as the browser gate the staged plan called for. Rollback stays
+cheap: the app still degrades to the fully playable 2D view on any 3D load
+failure, and the Three.js layer is recoverable from git history.
