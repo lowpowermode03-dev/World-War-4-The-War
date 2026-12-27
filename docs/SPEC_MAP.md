@@ -97,3 +97,17 @@ near-launch incidents, fallout/humanitarian consequences) with no technical weap
 Balance intent (verified by `tests/world.smoke.mjs`): an unattended week ends in a *prolonged
 crisis*, not catastrophe; player field work and diplomacy measurably pull the crisis level down;
 deterrence failure requires forcing every safeguard down. Restraint is the optimal strategy.
+
+
+---
+
+## Addendum 2 — native engines, WebGPU, guns and mud (brief: "C, C++, Rust, WebGPU shaders, guns, huge things, mud physics")
+
+| Brief item | Implementation |
+|---|---|
+| C / C++ | `native/cpp/mud_physics.hpp` (C++17, header-only, zero deps) + assertion harness in `main.cpp` + `Makefile`. Built and run here: `g++ -std=c++17 -O2` — road 918px vs deep mud 165px in 3s, bogging, lateral slide, Atlas bridging, pulse arc all asserted. The production build links this core directly. |
+| Rust | `native/rust/` — dependency-free crate (`cargo test`, `cargo run --release`) mirroring the C++ algorithm-for-algorithm with unit tests, ready for wasm32/WebGPU embedding. (No Rust toolchain exists in the sandbox used to prepare this build, so the crate is verified by inspection + the passing C++/JS twins rather than a local `cargo test` run — run it anywhere with `cargo`.) |
+| WebGPU shaders | `src/shaders/particles_compute.wgsl` (fall/sway/burst ballistics for 4,096 particles) + `particles_render.wgsl` (instanced, velocity-aligned quads; snow billboards; mud clods), driven by `src/webgpu.js` on an overlay canvas with premultiplied-alpha blending and silent Canvas2D fallback. Weather type/intensity/wind uniforms sync from the simulation clock. |
+| Guns | Fictional **PC-7 Lantern pulse carbine** (`Q`, mouse aim, click/Space/button fire): glowing pulse bolts with gravity arc + drag, emitter heat/overheat, non-lethal shutdown of patrol units (6s reboot) and of the siege platform's shield nodes. No gore, no real-weapon data — pure game kinematics (`stepPulse` in all three cores). |
+| Huge things | **Atlas-class walker**: a pilotable four-leg hauler (legs animate, mud-bridging traction, 105px work radius, mounted emitter). **Siege platform**: a huge hovering platform with a suppression aura that pauses work and three pulse-targetable nodes. Plus a drifting atlas-class carrier shadow for scale. |
+| Mud physics | Elliptical deep-mud patches drive surface sampling everywhere: traction curves, grip-weighted acceleration (slide), drive-scale loss, axle-deep **bogging** (recover by reversing to firm ground, squad push, or Atlas), tracked splats, GPU mud spray, and per-surface HUD readouts. Identical maths in C++, Rust and JS. |

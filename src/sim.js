@@ -469,7 +469,7 @@ export function createCampaign() {
     fronts: { northmark: { kind: "Snow", intensity: 45 }, solmere: { kind: "Heat", intensity: 50 }, kestrel: { kind: "Fog", intensity: 55 }, highpass: { kind: "Wind", intensity: 40 } },
     player: {
       callsign: "Lantern-7", role: "transport", fatigue: 12,
-      stats: { tasksCompleted: 0, deliveries: 0, repairs: 0, medicalAid: 0, recon: 0, relayWork: 0, civilianSupport: 0, routesSecured: 0, teamwork: 0, sessions: 1 },
+      stats: { tasksCompleted: 0, deliveries: 0, repairs: 0, medicalAid: 0, recon: 0, relayWork: 0, civilianSupport: 0, routesSecured: 0, teamwork: 0, patrolsDisabled: 0, sessions: 1 },
       cosmetics: { insignia: "Lantern", paint: "Olive Drab", accent: "#d7a441" },
       lastRegionId: "vess",
     },

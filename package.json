@@ -5,7 +5,7 @@
   "description": "WORLD WAR 4: THE WAR \u2014 persistent seven-day fictional war prototype (playable in the browser)",
   "type": "module",
   "scripts": {
-    "test": "node tests/sim.smoke.mjs && node tests/world.smoke.mjs",
+    "test": "node tests/sim.smoke.mjs && node tests/world.smoke.mjs && node tests/physics.smoke.mjs",
     "start": "python3 -m http.server 8000 --bind 0.0.0.0"
   }
 }

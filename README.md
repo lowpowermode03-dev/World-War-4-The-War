@@ -24,6 +24,9 @@ Or just open `index.html` through any static host (e.g. deploy this repo as-is t
 - **Move:** `WASD` / arrow keys, or the on-screen joystick (touch works)
 - **Work at a marked point:** hold `E` (or the WORK button)
 - **Truck:** `F` near the truck — delivery work travels faster than boots
+- **Pulse carbine:** `Q` toggles the fictional PC-7 Lantern (non-lethal: it *shuts down* patrol units and the siege platform's shield nodes — mouse aims, click/Space fires, watch the heat bar)
+- **Atlas hauler:** `G` near the huge walker (top-right) pilots it. Four legs bridge deep mud that bogs truck wheels
+- **Mud:** dark patches are physics, not decoration — grip, slide and bogging follow the shared mud model below; roads are fast and sure
 - **Squad:** Follow / Hold / Assist orders; your squad screens opposing patrols that would pause your work
 - **Roles:** Transport, Engineering, Medical, Comms, Recon, Frontline, Command — changeable any time; every role can do every task
 
@@ -55,6 +58,13 @@ and manage the strategic layer:
 - **Persistence extends worldwide:** governments keep deciding while you're offline, and the Chronicle
   records every intervention, summit and stand-down.
 
+## Tech stack — C++, Rust, WebGPU shaders, and the browser mirror
+
+- **`native/cpp/`** — C++17 mud/vehicle/pulse physics core (`mud_physics.hpp`, zero dependencies) with a test harness: `make -C native/cpp test` (verified: road 918px vs deep mud 165px in 3s).
+- **`native/rust/`** — the same core ported to dependency-free Rust (`cargo test` / `cargo run --release`): identical mud sampling, traction, bogging, Atlas-leg bridging and pulse kinematics, ready to drop into a wasm32/WebGPU engine.
+- **`src/shaders/*.wgsl` + `src/webgpu.js`** — real WebGPU compute + render shaders: 4,096 GPU particles (rain streaks aligned to velocity, swaying snow, mud-clod bursts from vehicles and pulses) on an overlay canvas, with graceful Canvas2D fallback when WebGPU is unavailable.
+- **`src/physics.js`** — the browser-playable mirror of the native cores (algorithm-identical, covered by `tests/physics.smoke.mjs`), so the prototype you can play today and the native build evolve together.
+
 ## What's inside
 
 | Path | What it is |
@@ -62,6 +72,8 @@ and manage the strategic layer:
 | `index.html`, `styles.css` | Operations Room, Operational Map, Tactical view, War Chronicle, Service Record, Access & Settings |
 | `src/sim.js` | The persistent campaign simulation: 12 regions × (control, services, supplies, stability, morale, weather), fronts, assignments, outcomes — pure logic, testable in Node |
 | `src/countries.js` | All 197 represented countries (continent, population, capital, nuclear-armed flags) feeding the global crisis layer |
+| `src/physics.js` + `src/webgpu.js` + `src/shaders/` | Mud/vehicle/pulse physics mirror + WebGPU particle shaders (compute & render WGSL) |
+| `native/cpp/`, `native/rust/` | C++17 and Rust physics cores with tests — the production engine's simulation heart |
 | `src/app.js` | UI + tactical layer (squad AI, civilians, patrols, truck, weather/day-night rendering, radio net, accessibility settings) |
 | `supabase/schema.sql` | Server-authoritative persistence schema for the production build (campaigns, regions, player records, idempotent action log, chronicle) |
 | `docs/SPEC_MAP.md` | Page-by-page map from the 90-page prompt to what's playable now vs. the AAA production roadmap |

@@ -4,6 +4,8 @@ import {
   ROLES, TASK_TYPES, THEATERS, ROUTES, RANK_LADDER, rankFor, unlockedCosmetics, OP_NAME,
   initWorld, MAJORS, STANCES, SCENARIO_BEATS, postureName, globalPosture, involvedCount, countryById, applyDiplomacyAction, resolveIncident,
 } from "./sim.js";
+import { sampleMud, tractionAt, stepVehicle, stepPulse } from "./physics.js";
+import { GpuParticles } from "./webgpu.js";
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 const clamp = (v, a = 0, b = 100) => Math.max(a, Math.min(b, v));
@@ -497,7 +499,7 @@ function renderRecord() {
   const rank = rankFor(state.player.stats.tasksCompleted);
   const next = RANK_LADDER.find(([n]) => n > state.player.stats.tasksCompleted);
   $("#rank-line").innerHTML = `Rank: <b>${esc(rank)}</b> · ${state.player.stats.tasksCompleted} tasks completed${next ? ` · next rank at ${next[0]} tasks` : " · senior-most rank earned"}`;
-  const labels = { tasksCompleted: "Tasks completed", deliveries: "Deliveries", repairs: "Repairs", medicalAid: "Medical aid", recon: "Surveys", relayWork: "Relay work", civilianSupport: "Civilian support", routesSecured: "Routes secured", teamwork: "Teamwork", diplomacy: "Diplomacy actions", sessions: "Sessions" };
+  const labels = { tasksCompleted: "Tasks completed", deliveries: "Deliveries", repairs: "Repairs", medicalAid: "Medical aid", recon: "Surveys", relayWork: "Relay work", civilianSupport: "Civilian support", routesSecured: "Routes secured", patrolsDisabled: "Patrols disabled (pulse)", teamwork: "Teamwork", diplomacy: "Diplomacy actions", sessions: "Sessions" };
   $("#stats-grid").innerHTML = Object.entries(labels).map(([k, v]) => `<div class="stat-box"><b>${state.player.stats[k] || 0}</b>${v}</div>`).join("");
   const un = unlockedCosmetics(state);
   const row = (title, key, options, all) => `
@@ -520,6 +522,9 @@ function renderAll() { renderHeader(); renderOps(); renderMap(); renderInspector
 
 // ---------------- tactical layer ----------------
 const canvas = $("#tac-canvas"), ctx = canvas.getContext("2d");
+const gpuCanvas = $("#gpu-canvas");
+const gpu = new GpuParticles();
+let mousePos = null, mouseFiring = false, shootHold = false, sprayTimer = 0;
 let tac = null;
 const keys = new Set(); let joyVec = { x: 0, y: 0 }, workHold = false;
 let squadMode = "follow"; // follow | hold | assist
@@ -541,6 +546,9 @@ function deployAssignment(assignmentId) {
   for (let i = 0; i < nB; i++) {
     buildings.push({ x: 30 + rnd() * 890, y: 30 + rnd() * 470, w: 34 + rnd() * 70, h: 26 + rnd() * 52, dmg: rnd() < r.damage / 130 });
   }
+  const mudBase = { Rain: 0.5, Storm: 0.6, Snow: 0.35, Fog: 0.3, Heat: 0.18, Wind: 0.25, Clear: 0.18 }[r.weather] ?? 0.25;
+  const mudPatches = [];
+  for (let i = 0; i < 15; i++) mudPatches.push({ x: 70 + rnd() * 820, y: 60 + rnd() * 420, rx: 45 + rnd() * 90, ry: 28 + rnd() * 55, depth: 0.5 + rnd() * 0.5 });
   const pts = [];
   for (let i = 0; i < a.points; i++) {
     let x, y, tries = 0;
@@ -553,30 +561,52 @@ function deployAssignment(assignmentId) {
     wx: 60 + rnd() * 840, wy: 60 + rnd() * 420, ph: rnd() * 6.28, i,
   }));
   const patrols = Array.from({ length: 2 }, (_, i) => ({
-    x: 120 + i * 380, y: 120 + i * 200, ax: 120 + rnd() * 300, ay: 100 + rnd() * 200, bx: 560 + rnd() * 300, by: 300 + rnd() * 180, t: rnd(), dir: 1,
+    x: 120 + i * 380, y: 120 + i * 200, ax: 120 + rnd() * 300, ay: 100 + rnd() * 200, bx: 560 + rnd() * 300, by: 300 + rnd() * 180, t: rnd(), dir: 1, disabledUntil: 0,
   }));
   tac = {
     assignment: a, region: r, buildings, points: pts, civs, patrols,
     player: { x: 70, y: 460, vx: 0, vy: 0, angle: 0, inTruck: false },
-    truck: { x: 150, y: 440, angle: 0 },
+    truck: { x: 150, y: 440, vx: 0, vy: 0, angle: 0, bogged: 0 },
     mates: state.squad.map((s, i) => ({ name: s.name, role: s.role, x: 40 + i * 26, y: 480 - i * 8, hx: 40 + i * 26, hy: 480 - i * 8 })),
     holdPos: null, particles: Array.from({ length: 70 }, () => ({ x: Math.random() * 960, y: Math.random() * 540, s: 0.5 + Math.random() })),
-    done: false, time: 0,
+    done: false, time: 0, mudBase, mudPatches, pulses: [], splats: [], weapon: "tool", heat: 0, overheated: false, lastShot: 0,
+    atlas: { x: 865, y: 118, vx: 0, vy: 0, angle: 2.6, bogged: 0, piloted: false },
+    siegeNodes: [3, 3, 3], siegeDisabledUntil: 0, siegeWasDisabled: false, siegeHitFlash: 0,
   };
   squadMode = "follow";
   $("#squad-mode").textContent = "Squad order: Follow";
   $("#tac-title").textContent = `Tactical — ${r.name}`;
-  $("#tac-brief").textContent = `${a.title}. ${a.desc} ${TASK_TYPES[a.type]?.verb} at each marked point (${TASK_GLYPH[a.type] || "◆"}). HQ is bottom-left; the truck waits nearby.`;
+  $("#tac-brief").textContent = `${a.title}. ${a.desc} ${TASK_TYPES[a.type]?.verb} at each marked point (${TASK_GLYPH[a.type] || "◆"}). HQ is bottom-left; truck low-left, Atlas walker top-right, dark patches are mud. Q = pulse carbine, G = pilot Atlas.`;
+  if (!settings.reduceMotion) {
+    const intensity = { Rain: 0.65, Storm: 1, Snow: 0.75 }[r.weather] ?? 0;
+    gpu.setWeather(r.weather.toLowerCase(), intensity, (r.wind || 10) * 1.2);
+    gpu.init(gpuCanvas).then((ok) => { if (ok) gpu.setWeather(r.weather.toLowerCase(), intensity, (r.wind || 10) * 1.2); });
+  }
   showView("tactical");
   renderAll(); updateTacHud();
   radio("squad", `${state.player.callsign} on the ground at ${r.name} with squad. ${a.title}.`);
   radio("region", `${r.name} conditions: ${r.weather}, control ${Math.round(r.control)}. Report age ${r.reportAgeH}h.`);
+  radio("squad", `Ground check: mud patches marked dark. Roads grip, mud slides and bogs wheels — the Atlas walker (G, top-right) bridges it on its legs.`);
   canvas.focus({ preventScroll: true });
 }
 function pointsDone() { return tac ? tac.points.filter((p) => p.done).length : 0; }
 function updateTacHud() {
   $("#fatigue-bar").style.width = `${Math.round(state.player.fatigue)}%`;
-  if (tac) $("#points-done").textContent = `${pointsDone()} / ${tac.assignment.points}`;
+  if (!tac) return;
+  $("#points-done").textContent = `${pointsDone()} / ${tac.assignment.points}`;
+  const heatEl = $("#heat-bar i"); if (heatEl) heatEl.style.width = `${Math.round(tac.heat)}%`;
+  const wm = $("#weapon-mode");
+  if (wm) wm.textContent = tac.weapon === "pulse" ? (tac.overheated ? "Pulse carbine — OVERHEATED" : "Pulse carbine ready") : tac.atlas.piloted ? "Atlas hauler — piloted" : "Tool mode";
+  const ms = $("#mud-status");
+  if (ms && tac.mudPatches) {
+    const src = tac.atlas.piloted ? tac.atlas : tac.player;
+    const surf = surfaceAt(src.x, src.y);
+    ms.textContent = tac.atlas.piloted ? "Atlas: legs bridge mud"
+      : surf.road ? "Surface: road (grip)"
+      : surf.mud > 0.62 ? `Surface: DEEP MUD ${Math.round(surf.mud * 100)}% — bogging risk`
+      : surf.mud > 0.35 ? `Surface: mud ${Math.round(surf.mud * 100)}% — sliding`
+      : "Surface: firm";
+  }
 }
 function tacStatus(t) { $("#tac-status").textContent = t; }
 
@@ -598,6 +628,82 @@ function completeTactical(partial = false) {
   tac = null;
 }
 
+
+const ROAD_SEGS = [[0, 470, 960, 470], [70, 0, 70, 540], [0, 240, 960, 260]];
+function distSeg(px, py, x1, y1, x2, y2) {
+  const dx = x2 - x1, dy = y2 - y1, L2 = dx * dx + dy * dy || 1;
+  let t = ((px - x1) * dx + (py - y1) * dy) / L2; t = Math.max(0, Math.min(1, t));
+  return Math.hypot(px - (x1 + dx * t), py - (y1 + dy * t));
+}
+function surfaceAt(x, y) {
+  if (!tac) return { mud: 0, road: false, traction: 1 };
+  const road = ROAD_SEGS.some(([a, b, c, d]) => distSeg(x, y, a, b, c, d) < 26);
+  const mud = sampleMud(tac.mudPatches, x, y, tac.mudBase);
+  return { mud, road, traction: tractionAt(mud, road) };
+}
+function sourcePos() {
+  if (!tac) return tac?.player;
+  return tac.atlas.piloted ? tac.atlas : tac.player.inTruck ? tac.truck : tac.player;
+}
+function siegePos() {
+  if (!tac || tac.time < 14) return null;
+  const ph = (tac.time - 14) % 85;
+  if (ph > 55) return null;
+  return { x: -240 + (ph / 55) * 1440, y: 118 + Math.sin(ph * 0.35) * 24, ph };
+}
+function siegeActive() {
+  const sp = siegePos();
+  return sp && tac && tac.time >= tac.siegeDisabledUntil ? sp : null;
+}
+function spawnSplat(x, y, r = 7, color = "90,64,36") {
+  if (!tac) return;
+  tac.splats.push({ x, y, r, color, life: 1 });
+  if (tac.splats.length > 90) tac.splats.shift();
+}
+function toggleWeapon() {
+  if (!tac) return;
+  tac.weapon = tac.weapon === "pulse" ? "tool" : "pulse";
+  updateTacHud();
+  if (tac.weapon === "pulse") { radio("squad", "PC-7 Lantern pulse carbine up — fictional non-lethal emitter. It shuts patrol units down; it does not harm people. Watch emitter heat."); tone(980, 0.06); }
+  else radio("squad", "Back to tools. Work points need hands, not pulses.");
+}
+function toggleAtlas() {
+  if (!tac) return;
+  const A = tac.atlas, p = tac.player;
+  if (A.piloted) {
+    A.piloted = false; A.vx = 0; A.vy = 0;
+    p.x = clamp(A.x + 70, 20, 940); p.y = clamp(A.y + 40, 20, 520); p.vx = 0; p.vy = 0;
+    radio("squad", "Atlas walker parked. Legs folded, cargo secure."); updateTacHud(); return;
+  }
+  if (Math.hypot(A.x - p.x, A.y - p.y) < 120) {
+    A.piloted = true; p.inTruck = false;
+    radio("squad", "Atlas-class hauler walking. Four legs, enormous engine, zero interest in mud. Work radius is huge from up here — and the mounted emitter is live (Q).");
+    tone(220, 0.12); updateTacHud();
+  } else tacStatus("Get close to the Atlas walker (top-right) and press G to pilot it.");
+}
+function aimAngleFrom(sx, sy) {
+  if (mousePos) return Math.atan2(mousePos.y - sy, mousePos.x - sx);
+  const p = tac.player;
+  if (tac.atlas.piloted) return tac.atlas.angle;
+  if (p.inTruck) return tac.truck.angle;
+  return p.angle;
+}
+function firePulse() {
+  if (!tac || tac.weapon !== "pulse") return;
+  if (tac.overheated) { tacStatus("Emitter overheated — let it cool."); return; }
+  if (tac.time - tac.lastShot < 0.12) return;
+  tac.lastShot = tac.time;
+  tac.heat = Math.min(100, tac.heat + 9);
+  if (tac.heat >= 100) { tac.overheated = true; radio("squad", "Emitter overheated. Cooling — ease off the trigger."); }
+  const src = sourcePos();
+  const a = aimAngleFrom(src.x, src.y);
+  const mx = src.x + Math.cos(a) * 30, my = src.y + Math.sin(a) * 30;
+  tac.pulses.push({ x: mx, y: my, vx: Math.cos(a) * 640, vy: Math.sin(a) * 640, life: 1.3 });
+  if (gpu.ready) gpu.burst(mx, my);
+  tone(1150, 0.04);
+  updateTacHud();
+}
+
 function updateTactical(dt) {
   if (!tac || currentView !== "tactical") return;
   const p = tac.player, r = tac.region;
@@ -605,24 +711,63 @@ function updateTactical(dt) {
   let iy = (keys.has("arrowdown") || keys.has("s") ? 1 : 0) - (keys.has("arrowup") || keys.has("w") ? 1 : 0) + joyVec.y;
   const len = Math.hypot(ix, iy); if (len > 1) { ix /= len; iy /= len; }
   const tired = state.player.fatigue / 100;
-  const maxSp = p.inTruck ? 330 : 175 * (1 - tired * 0.45) * (r.weather === "Snow" || r.weather === "Storm" ? 0.82 : 1);
-  p.vx += (ix * maxSp - p.vx) * Math.min(1, dt * 6);
-  p.vy += (iy * maxSp - p.vy) * Math.min(1, dt * 6);
-  p.x = clamp(p.x + p.vx * dt, 18, 942); p.y = clamp(p.y + p.vy * dt, 18, 522);
-  if (len > 0.1) p.angle = Math.atan2(iy, ix);
-  if (p.inTruck) { tac.truck.x = p.x; tac.truck.y = p.y; tac.truck.angle = p.angle; }
-  // building collision (soft push-out, on foot only)
-  if (!p.inTruck) for (const b of tac.buildings) {
-    if (p.x > b.x - 12 && p.x < b.x + b.w + 12 && p.y > b.y - 12 && p.y < b.y + b.h + 12) {
-      const dxl = Math.abs(p.x - (b.x - 12)), dxr = Math.abs(p.x - (b.x + b.w + 12));
-      const dyt = Math.abs(p.y - (b.y - 12)), dyb = Math.abs(p.y - (b.y + b.h + 12));
-      const m = Math.min(dxl, dxr, dyt, dyb);
-      if (m === dxl) p.x = b.x - 12; else if (m === dxr) p.x = b.x + b.w + 12;
-      else if (m === dyt) p.y = b.y - 12; else p.y = b.y + b.h + 12;
+  const piloted = tac.atlas.piloted;
+  const veh = piloted ? tac.atlas : p.inTruck ? tac.truck : null;
+  sprayTimer -= dt;
+  if (veh) {
+    // Vehicle drive on the shared mud-physics model (src/physics.js).
+    const surf = surfaceAt(veh.x, veh.y);
+    stepVehicle(veh, { x: ix, y: iy }, dt, { maxSpeed: piloted ? 140 : 330, mudDepth: surf.mud, onRoad: surf.road, atlasMode: piloted });
+    const mgn = piloted ? 52 : 22;
+    veh.x = clamp(veh.x, mgn, 960 - mgn); veh.y = clamp(veh.y, mgn, 540 - mgn);
+    p.x = veh.x; p.y = veh.y; p.vx = veh.vx; p.vy = veh.vy; p.angle = veh.angle;
+    if (len > 0.1) p.angle = veh.angle;
+    const spd = Math.hypot(veh.vx, veh.vy);
+    if (spd > 45 && surf.mud > 0.25 && sprayTimer <= 0) {
+      sprayTimer = 0.12;
+      const bx = veh.x - Math.cos(veh.angle) * 24, by = veh.y - Math.sin(veh.angle) * 24;
+      spawnSplat(bx, by, 6 + Math.random() * 8);
+      if (gpu.ready) gpu.burst(bx, by);
+    }
+    if (veh.bogged > 1.5) {
+      const mateNear = tac.mates.some((m) => Math.hypot(m.x - veh.x, m.y - veh.y) < 100);
+      if (mateNear) veh.bogged = Math.max(0, veh.bogged - dt * 0.9);
+      tac._bogMsg = true;
+    }
+  } else {
+    // On foot: grip-weighted acceleration — mud lets you slide sideways.
+    const surf = surfaceAt(p.x, p.y);
+    const weatherFactor = (r.weather === "Snow" || r.weather === "Storm") ? 0.82 : 1;
+    const maxSp = 178 * (surf.road ? 1 : 1 - surf.mud * 0.5) * (1 - tired * 0.4) * weatherFactor;
+    const gripRate = surf.road ? 7 : surf.mud > 0.45 ? 2.0 : 4.5;
+    p.vx += (ix * maxSp - p.vx) * Math.min(1, dt * gripRate);
+    p.vy += (iy * maxSp - p.vy) * Math.min(1, dt * gripRate);
+    p.x = clamp(p.x + p.vx * dt, 18, 942); p.y = clamp(p.y + p.vy * dt, 18, 522);
+    if (len > 0.1) p.angle = Math.atan2(iy, ix);
+    const spd = Math.hypot(p.vx, p.vy);
+    if (spd > 35 && surf.mud > 0.3 && sprayTimer <= 0) {
+      sprayTimer = 0.16;
+      spawnSplat(p.x - p.vx * 0.08, p.y - p.vy * 0.08 + 8, 4 + Math.random() * 5);
+    }
+    tac._bogMsg = false;
+  }
+  // Building collision (soft push-out). Atlas is wide; feet are narrow.
+  {
+    const rad = piloted ? 46 : p.inTruck ? 20 : 12;
+    for (const b of tac.buildings) {
+      if (p.x > b.x - rad && p.x < b.x + b.w + rad && p.y > b.y - rad && p.y < b.y + b.h + rad) {
+        const dxl = Math.abs(p.x - (b.x - rad)), dxr = Math.abs(p.x - (b.x + b.w + rad));
+        const dyt = Math.abs(p.y - (b.y - rad)), dyb = Math.abs(p.y - (b.y + b.h + rad));
+        const m = Math.min(dxl, dxr, dyt, dyb);
+        if (m === dxl) p.x = b.x - rad; else if (m === dxr) p.x = b.x + b.w + rad;
+        else if (m === dyt) p.y = b.y - rad; else p.y = b.y + b.h + rad;
+        if (veh) { veh.x = p.x; veh.y = p.y; }
+      }
     }
   }
   // patrols pace between their bounds
   for (const pa of tac.patrols) {
+    if (tac.time < (pa.disabledUntil || 0)) continue;
     pa.t += dt * 0.07 * pa.dir;
     if (pa.t > 1) { pa.t = 1; pa.dir = -1; } if (pa.t < 0) { pa.t = 0; pa.dir = 1; }
     pa.x = pa.ax + (pa.bx - pa.ax) * pa.t; pa.y = pa.ay + (pa.by - pa.ay) * pa.t;
@@ -642,11 +787,68 @@ function updateTactical(dt) {
     const t = (Math.sin(c.ph) + 1) / 2;
     c.x = c.hx + (c.wx - c.hx) * t; c.y = c.hy + (c.wy - c.hy) * t;
   }
+  // --- fictional pulse carbine: heat, projectiles, non-lethal shutdowns ---
+  {
+    tac.heat = Math.max(0, tac.heat - dt * 26);
+    if (tac.overheated && tac.heat < 35) tac.overheated = false;
+    if (tac.siegeWasDisabled && tac.time >= tac.siegeDisabledUntil) { tac.siegeNodes = [3, 3, 3]; tac.siegeWasDisabled = false; }
+    if ((mouseFiring || shootHold || keys.has(" ")) && tac.weapon === "pulse") firePulse();
+    for (let i = tac.pulses.length - 1; i >= 0; i--) {
+      const pu = tac.pulses[i];
+      stepPulse(pu, dt);
+      let dead = pu.life <= 0 || pu.x < -20 || pu.x > 980 || pu.y < -20 || pu.y > 560;
+      if (!dead && tac.buildings.some((b) => pu.x > b.x && pu.x < b.x + b.w && pu.y > b.y && pu.y < b.y + b.h)) {
+        dead = true; spawnSplat(pu.x, pu.y, 6, "120,210,240"); if (gpu.ready) gpu.burst(pu.x, pu.y);
+      }
+      if (!dead) for (const pa of tac.patrols) {
+        if (tac.time < (pa.disabledUntil || 0)) continue;
+        if (Math.hypot(pa.x - pu.x, pa.y - pu.y) < 24) {
+          pa.disabledUntil = tac.time + 6; dead = true;
+          state.player.stats.patrolsDisabled = (state.player.stats.patrolsDisabled || 0) + 1;
+          state.player.stats.teamwork += 1;
+          spawnSplat(pa.x, pa.y, 10, "120,210,240"); if (gpu.ready) gpu.burst(pa.x, pa.y); tone(320, 0.09);
+          if (!tac._lastDisableMsg || tac.time - tac._lastDisableMsg > 6) { tac._lastDisableMsg = tac.time; radio("squad", "Patrol unit shut down by pulse fire — rebooting in a few seconds, rerouting. Non-lethal, by design."); }
+          break;
+        }
+      }
+      const spHit = siegeActive();
+      if (!dead && spHit) {
+        const offs = [[-72, 20], [0, 26], [72, 20]];
+        for (let ni = 0; ni < 3; ni++) {
+          const nx = spHit.x + offs[ni][0], ny = spHit.y + offs[ni][1];
+          if (Math.hypot(nx - pu.x, ny - pu.y) < 27) {
+            dead = true;
+            tac.siegeNodes[ni] = Math.max(0, tac.siegeNodes[ni] - 1);
+            if (gpu.ready) gpu.burst(pu.x, pu.y);
+            tone(240, 0.1);
+            if (tac.siegeNodes.every((h) => h === 0)) {
+              tac.siegeDisabledUntil = tac.time + 25; tac.siegeWasDisabled = true;
+              if (state.world) state.world.crisis = clamp(state.world.crisis - 3);
+              radio("command", "Siege platform shut down — all three shield nodes dark. Its suppression aura is gone for 25 seconds and the crisis eases.");
+              save();
+            }
+            break;
+          }
+        }
+      }
+      if (dead) tac.pulses.splice(i, 1);
+    }
+    tac.splats = tac.splats.filter((sp) => { sp.life -= dt * 0.3; return sp.life > 0; });
+    const spNow = siegeActive();
+    if (spNow) {
+      tac._rotor = (tac._rotor || 0) - dt;
+      if (tac._rotor <= 0) { tac._rotor = 0.18; spawnSplat(spNow.x + (Math.random() - 0.5) * 160, spNow.y + 60 + Math.random() * 30, 9, "150,135,110"); }
+    }
+  }
+
   // working at a point
-  const nearest = !p.inTruck && tac.points.filter((q) => !q.done).sort((a, b) => Math.hypot(a.x - p.x, a.y - p.y) - Math.hypot(b.x - p.x, b.y - p.y))[0];
-  const nearPatrol = tac.patrols.some((pa) => Math.hypot(pa.x - p.x, pa.y - p.y) < 78);
+  const workR = tac.atlas.piloted ? 105 : p.inTruck ? 0 : 52;
+  const nearest = workR > 0 && tac.points.filter((q) => !q.done).sort((a, b) => Math.hypot(a.x - p.x, a.y - p.y) - Math.hypot(b.x - p.x, b.y - p.y))[0];
+  const spAura = siegeActive();
+  const nearPatrol = tac.patrols.some((pa) => tac.time >= (pa.disabledUntil || 0) && Math.hypot(pa.x - p.x, pa.y - p.y) < 78)
+    || (spAura && Math.hypot(spAura.x - p.x, spAura.y + 30 - p.y) < 180);
   const squadScreens = squadMode === "assist" || tac.mates.some((m) => Math.hypot(m.x - p.x, m.y - p.y) < 90);
-  const working = (keys.has("e") || workHold) && nearest && Math.hypot(nearest.x - p.x, nearest.y - p.y) < 52;
+  const working = (keys.has("e") || workHold) && nearest && Math.hypot(nearest.x - p.x, nearest.y - p.y) < workR;
   if (working) {
     if (nearPatrol && !squadScreens) {
       tacStatus("Opposing patrol (◆) nearby — work is paused. Reposition, or order the squad to assist.");
@@ -661,8 +863,9 @@ function updateTactical(dt) {
         if (pointsDone() >= tac.assignment.points) { completeTactical(false); return; }
       }
     }
-  } else if (len > 0.15) tacStatus(p.inTruck ? "Driving the transport." : "Moving.");
-  else if (nearest && Math.hypot(nearest.x - p.x, nearest.y - p.y) < 52) tacStatus(`Hold E / WORK to ${TASK_TYPES[tac.assignment.type]?.verb.toLowerCase()}.`);
+  } else if (veh && veh.bogged > 1.5 && !tac.atlas.piloted) tacStatus("BOGGED in deep mud! Back out slowly, reach a road, or bring a squadmate within pushing distance — the Atlas walker (G) bridges this easily.");
+  else if (len > 0.15) tacStatus(tac.atlas.piloted ? "Atlas walker moving — legs drinking the mud whole." : p.inTruck ? "Driving the transport." : "Moving.");
+  else if (nearest && Math.hypot(nearest.x - p.x, nearest.y - p.y) < workR) tacStatus(`Hold E / WORK to ${TASK_TYPES[tac.assignment.type]?.verb.toLowerCase()}.`);
   else tacStatus("Follow the ◆/✚/⚙ markers. HQ rest is bottom-left.");
   updateTacHud();
 }
@@ -685,6 +888,15 @@ function drawTactical() {
   ctx.beginPath(); ctx.moveTo(0, 470); ctx.lineTo(960, 470); ctx.moveTo(70, 0); ctx.lineTo(70, 540); ctx.moveTo(0, 240); ctx.lineTo(960, 260); ctx.stroke();
   ctx.strokeStyle = "#8f8a7a"; ctx.lineWidth = 2; ctx.setLineDash([14, 12]);
   ctx.beginPath(); ctx.moveTo(0, 470); ctx.lineTo(960, 470); ctx.moveTo(70, 0); ctx.lineTo(70, 540); ctx.stroke(); ctx.setLineDash([]);
+  // mud patches + tracked splats (the physics you can see)
+  for (const mp of tac.mudPatches) {
+    ctx.fillStyle = `rgba(74,52,30,${0.25 + mp.depth * 0.4})`;
+    ctx.beginPath(); ctx.ellipse(mp.x, mp.y, mp.rx, mp.ry, 0.3, 0, 6.29); ctx.fill();
+  }
+  for (const sp of tac.splats) {
+    ctx.fillStyle = `rgba(${sp.color},${0.55 * sp.life})`;
+    ctx.beginPath(); ctx.ellipse(sp.x, sp.y, sp.r, sp.r * 0.6, 0, 0, 6.29); ctx.fill();
+  }
   // buildings
   for (const b of tac.buildings) {
     ctx.fillStyle = b.dmg ? "#4a4238" : "#7d7666"; ctx.fillRect(b.x, b.y, b.w, b.h);
@@ -696,6 +908,31 @@ function drawTactical() {
   ctx.fillStyle = "#7fb069"; ctx.beginPath(); ctx.arc(56, 486, 26, 0, 6.29); ctx.fill();
   ctx.fillStyle = "#0d1117"; ctx.font = "800 15px system-ui"; ctx.textAlign = "center"; ctx.fillText("HQ", 56, 491);
   ctx.font = "600 11px system-ui"; ctx.fillStyle = "#e8edf4"; ctx.fillText("rest", 56, 530);
+  // ATLAS-class hauler — the huge walker (legs bridge deep mud)
+  {
+    const A = tac.atlas, moving = A.piloted && Math.hypot(A.vx, A.vy) > 12;
+    const lp = tac.time * (moving ? 6.5 : 1.1);
+    ctx.fillStyle = "rgba(0,0,0,0.28)"; ctx.beginPath(); ctx.ellipse(A.x, A.y + 20, 62, 18, 0, 0, 6.29); ctx.fill();
+    const cs = Math.cos(A.angle), sn = Math.sin(A.angle);
+    ctx.strokeStyle = "#394048"; ctx.lineWidth = 7; ctx.lineCap = "round";
+    [[-38, -14], [38, -14], [-38, 14], [38, 14]].forEach(([lx, ly], li) => {
+      const hipX = A.x + lx * cs - ly * sn, hipY = A.y + lx * sn + ly * cs;
+      const swing = moving ? Math.sin(lp + li * 1.7) * 13 : Math.sin(lp + li) * 1.5;
+      const footX = A.x + (lx * 1.35) * cs - (ly * 1.5) * sn + cs * swing;
+      const footY = A.y + (lx * 1.35) * sn + (ly * 1.5) * cs + sn * swing + 14;
+      const kneeX = (hipX + footX) / 2, kneeY = (hipY + footY) / 2 - 10;
+      ctx.beginPath(); ctx.moveTo(hipX, hipY); ctx.lineTo(kneeX, kneeY); ctx.lineTo(footX, footY); ctx.stroke();
+    });
+    ctx.save(); ctx.translate(A.x, A.y); ctx.rotate(A.angle);
+    ctx.fillStyle = "#4c5548"; ctx.fillRect(-50, -23, 100, 46);
+    ctx.strokeStyle = "#23281f"; ctx.lineWidth = 3; ctx.strokeRect(-50, -23, 100, 46);
+    ctx.fillStyle = "#5d6852"; ctx.fillRect(-44, -18, 30, 36); ctx.fillRect(16, -18, 28, 36);
+    ctx.fillStyle = state.player.cosmetics.accent || "#d7a441"; ctx.fillRect(-50, -4, 100, 6);
+    if (A.piloted) { ctx.beginPath(); ctx.arc(6, 0, 10, 0, 6.29); ctx.fill(); }
+    ctx.restore();
+    ctx.fillStyle = "#e8edf4"; ctx.font = "800 11px system-ui"; ctx.textAlign = "center";
+    ctx.fillText(A.piloted ? "ATLAS — YOU" : "ATLAS HAULER (G)", A.x, A.y - 34);
+  }
   // truck
   ctx.save(); ctx.translate(tac.truck.x, tac.truck.y); ctx.rotate(tac.truck.angle);
   ctx.fillStyle = PAINTS[state.player.cosmetics.paint] || "#5b6636"; ctx.fillRect(-22, -11, 44, 22);
@@ -718,11 +955,38 @@ function drawTactical() {
       ctx.fillStyle = "#d7a441"; ctx.fillRect(q.x - 30, q.y - 44, 60 * q.progress, 10);
     }
   }
-  // patrols (opposing — diamonds)
+  // SIEGE PLATFORM — huge hovering gunship: suppression aura, 3 shield nodes
+  {
+    const sp = siegePos();
+    if (sp) {
+      const dis = tac.time < tac.siegeDisabledUntil;
+      ctx.fillStyle = "rgba(0,0,0,0.30)"; ctx.beginPath(); ctx.ellipse(sp.x, sp.y + 66, 130, 26, 0, 0, 6.29); ctx.fill();
+      if (!dis) { ctx.strokeStyle = "rgba(224,122,95,0.35)"; ctx.lineWidth = 2; ctx.setLineDash([8, 7]); ctx.beginPath(); ctx.arc(sp.x, sp.y + 30, 178, 0, 6.29); ctx.stroke(); ctx.setLineDash([]); }
+      ctx.save(); ctx.translate(sp.x, sp.y); if (dis) ctx.rotate(0.05);
+      ctx.fillStyle = dis ? "#4a4d52" : "#5c3a34"; ctx.fillRect(-105, -26, 210, 52);
+      ctx.strokeStyle = "#1c1a1a"; ctx.lineWidth = 3; ctx.strokeRect(-105, -26, 210, 52);
+      ctx.fillStyle = dis ? "#6a6e75" : "#7a4a3f"; ctx.fillRect(-92, -20, 56, 40); ctx.fillRect(36, -20, 56, 40);
+      ctx.fillStyle = "#e07a5f"; for (let sx = -96; sx < 100; sx += 16) ctx.fillRect(sx, 20, 8, 5);
+      ctx.restore();
+      [[-72, 20], [0, 26], [72, 20]].forEach(([ox, oy], ni) => {
+        const hp = tac.siegeNodes[ni];
+        ctx.fillStyle = dis || hp === 0 ? "#555b62" : hp === 3 ? "#7fb069" : hp === 2 ? "#d7a441" : "#e07a5f";
+        ctx.beginPath(); ctx.arc(sp.x + ox, sp.y + oy, 13, 0, 6.29); ctx.fill();
+        ctx.strokeStyle = "#fff"; ctx.lineWidth = 2; ctx.stroke();
+        ctx.fillStyle = "#111"; ctx.font = "800 11px system-ui"; ctx.textAlign = "center"; ctx.fillText(dis ? "✕" : String(hp), sp.x + ox, sp.y + oy + 4);
+      });
+      ctx.fillStyle = "#ffb59e"; ctx.font = "800 12px system-ui"; ctx.textAlign = "center";
+      ctx.fillText(dis ? `SIEGE PLATFORM — SHUT DOWN (${Math.max(0, Math.round(tac.siegeDisabledUntil - tac.time))}s)` : "SIEGE PLATFORM — PULSE ITS 3 NODES", sp.x, sp.y - 38);
+    }
+  }
+  // patrols (opposing — diamonds; grey ✕ = pulse-disabled)
   for (const pa of tac.patrols) {
-    ctx.fillStyle = "#e07a5f"; ctx.beginPath();
+    const dis = tac.time < (pa.disabledUntil || 0);
+    ctx.fillStyle = dis ? "#6b7280" : "#e07a5f"; ctx.beginPath();
     ctx.moveTo(pa.x, pa.y - 13); ctx.lineTo(pa.x + 13, pa.y); ctx.lineTo(pa.x, pa.y + 13); ctx.lineTo(pa.x - 13, pa.y); ctx.fill();
-    ctx.fillStyle = "#111"; ctx.font = "800 11px system-ui"; ctx.fillText("◆", pa.x, pa.y + 4);
+    ctx.fillStyle = "#111"; ctx.font = "800 12px system-ui"; ctx.textAlign = "center";
+    ctx.fillText(dis ? "✕" : "◆", pa.x, pa.y + 4);
+    if (dis) { ctx.fillStyle = "#9fd4ff"; ctx.font = "700 10px system-ui"; ctx.fillText("rebooting…", pa.x, pa.y - 18); }
   }
   // squad mates
   for (const m of tac.mates) {
@@ -734,6 +998,29 @@ function drawTactical() {
   ctx.beginPath(); ctx.arc(p.x, p.y, 13, 0, 6.29); ctx.fill();
   ctx.strokeStyle = "#fff"; ctx.lineWidth = 2.5; ctx.stroke();
   ctx.fillStyle = "#0d1117"; ctx.font = "800 11px system-ui"; ctx.fillText(state.player.callsign.slice(0, 2).toUpperCase(), p.x, p.y + 4);
+  // pulse bolts (fictional, glowing) + emitter + crosshair
+  for (const pu of tac.pulses) {
+    const vl = Math.hypot(pu.vx, pu.vy) || 1;
+    ctx.strokeStyle = state.player.cosmetics.accent || "#ffd166"; ctx.lineWidth = 4; ctx.lineCap = "round";
+    ctx.beginPath(); ctx.moveTo(pu.x - (pu.vx / vl) * 16, pu.y - (pu.vy / vl) * 16); ctx.lineTo(pu.x, pu.y); ctx.stroke();
+    ctx.fillStyle = "#fff"; ctx.beginPath(); ctx.arc(pu.x, pu.y, 3, 0, 6.29); ctx.fill();
+  }
+  if (tac.weapon === "pulse") {
+    const src = sourcePos(), aa = aimAngleFrom(src.x, src.y);
+    ctx.strokeStyle = "#22262c"; ctx.lineWidth = 7; ctx.lineCap = "round";
+    ctx.beginPath(); ctx.moveTo(src.x, src.y); ctx.lineTo(src.x + Math.cos(aa) * 30, src.y + Math.sin(aa) * 30); ctx.stroke();
+    ctx.strokeStyle = state.player.cosmetics.accent || "#ffd166"; ctx.lineWidth = 3;
+    ctx.beginPath(); ctx.arc(src.x + Math.cos(aa) * 32, src.y + Math.sin(aa) * 32, 4, 0, 6.29); ctx.stroke();
+    if (mousePos) {
+      ctx.strokeStyle = "#fff"; ctx.lineWidth = 1.6;
+      ctx.beginPath(); ctx.arc(mousePos.x, mousePos.y, 10, 0, 6.29); ctx.stroke();
+      ctx.beginPath();
+      ctx.moveTo(mousePos.x - 16, mousePos.y); ctx.lineTo(mousePos.x - 6, mousePos.y);
+      ctx.moveTo(mousePos.x + 6, mousePos.y); ctx.lineTo(mousePos.x + 16, mousePos.y);
+      ctx.moveTo(mousePos.x, mousePos.y - 16); ctx.lineTo(mousePos.x, mousePos.y - 6);
+      ctx.moveTo(mousePos.x, mousePos.y + 6); ctx.lineTo(mousePos.x, mousePos.y + 16); ctx.stroke();
+    }
+  }
   // weather particles
   if (!settings.reduceMotion && ["Rain", "Snow", "Storm"].includes(r.weather)) {
     ctx.strokeStyle = r.weather === "Snow" ? "#ffffffcc" : "#9fd4e8aa"; ctx.lineWidth = 1.6; ctx.beginPath();
@@ -752,6 +1039,13 @@ function drawTactical() {
   if (hour < 5.5 || hour >= 20) dark = 0.42; else if (hour < 7.5) dark = 0.18; else if (hour >= 18) dark = 0.22;
   if (r.weather === "Storm") dark += 0.12;
   if (dark > 0) { ctx.fillStyle = `rgba(8,12,30,${dark})`; ctx.fillRect(0, 0, 960, 540); }
+  // huge civilian lifter's shadow sweeping the ground (sheer scale cue)
+  {
+    const ax = ((tac.time * 16) % 1300) - 180, ay = 150 + Math.sin(tac.time * 0.05) * 120;
+    ctx.fillStyle = "rgba(8,10,14,0.20)"; ctx.beginPath(); ctx.ellipse(ax, ay, 170, 34, 0, 0, 6.29); ctx.fill();
+    ctx.fillStyle = "rgba(232,237,244,0.5)"; ctx.font = "700 10px system-ui"; ctx.textAlign = "center";
+    ctx.fillText("ATLAS-CLASS CARRIER SHADOW", ax, ay - 42);
+  }
   // HUD: region conditions
   ctx.fillStyle = "rgba(13,17,23,0.78)"; ctx.fillRect(10, 10, 430, 44);
   ctx.fillStyle = "#e8edf4"; ctx.font = "700 15px system-ui"; ctx.textAlign = "left";
@@ -764,6 +1058,11 @@ let lastT = performance.now();
 function frame(now) {
   const dt = Math.min(0.05, (now - lastT) / 1000); lastT = now;
   if (tac) { tac.time += dt; updateTactical(dt); }
+  if (tac && currentView === "tactical" && !settings.reduceMotion) {
+    const wi = { Rain: 0.65, Storm: 1, Snow: 0.75 }[tac.region.weather] ?? 0;
+    gpu.setWeather(tac.region.weather.toLowerCase(), wi, (tac.region.wind || 10) * 1.2);
+    gpu.frame(dt);
+  }
   if (currentView === "tactical") drawTactical();
   requestAnimationFrame(frame);
 }
@@ -776,10 +1075,13 @@ window.addEventListener("keydown", (e) => {
   if (["arrowup", "arrowdown", "arrowleft", "arrowright", " "].includes(k) && currentView === "tactical") e.preventDefault();
   keys.add(k);
   if (k === "f" && tac && !e.repeat) toggleTruck();
+  if (k === "q" && tac && !e.repeat) toggleWeapon();
+  if (k === "g" && tac && !e.repeat) toggleAtlas();
 });
 window.addEventListener("keyup", (e) => keys.delete(e.key.toLowerCase()));
 function toggleTruck() {
   if (!tac) return;
+  if (tac.atlas.piloted) { toggleAtlas(); return; }
   const p = tac.player;
   if (p.inTruck) { p.inTruck = false; tacStatus("On foot."); tone(500, 0.06); return; }
   if (Math.hypot(tac.truck.x - p.x, tac.truck.y - p.y) < 64) {
@@ -789,6 +1091,20 @@ function toggleTruck() {
   } else tacStatus("Get closer to the truck to board (F).");
 }
 $("#btn-truck").addEventListener("click", toggleTruck);
+$("#btn-weapon")?.addEventListener("click", toggleWeapon);
+$("#btn-atlas")?.addEventListener("click", toggleAtlas);
+{
+  const bs = $("#btn-shoot");
+  bs?.addEventListener("pointerdown", (e) => { e.preventDefault(); shootHold = true; if (tac?.weapon !== "pulse") toggleWeapon(); });
+  ["pointerup", "pointerleave", "pointercancel"].forEach((ev) => bs?.addEventListener(ev, () => (shootHold = false)));
+}
+function canvasPoint(e) {
+  const rect = canvas.getBoundingClientRect();
+  mousePos = { x: (e.clientX - rect.left) * 960 / rect.width, y: (e.clientY - rect.top) * 540 / rect.height };
+}
+canvas.addEventListener("pointermove", canvasPoint);
+canvas.addEventListener("pointerdown", (e) => { canvasPoint(e); if (tac?.weapon === "pulse") mouseFiring = true; });
+window.addEventListener("pointerup", () => { mouseFiring = false; });
 const workBtn = $("#btn-work");
 workBtn.addEventListener("pointerdown", (e) => { e.preventDefault(); workHold = true; tone(700, 0.05); });
 ["pointerup", "pointerleave", "pointercancel"].forEach((ev) => workBtn.addEventListener(ev, () => (workHold = false)));
@@ -817,7 +1133,7 @@ $("#squad-mode").addEventListener("click", () => {
 });
 $("#btn-rest").addEventListener("click", () => {
   state.player.fatigue = clamp(state.player.fatigue - 45);
-  if (tac) { tac.player.x = 70; tac.player.y = 455; tac.player.inTruck = false; }
+  if (tac) { tac.atlas.piloted = false; tac.atlas.vx = 0; tac.atlas.vy = 0; tac.player.x = 70; tac.player.y = 455; tac.player.inTruck = false; tac.player.vx = 0; tac.player.vy = 0; }
   save(); updateTacHud();
   radio("squad", "Rest at HQ. Fatigue eases; the world does not wait, but it also does not pile up unfairly.");
   tacStatus("Rested at HQ. Fatigue down.");
@@ -919,7 +1235,7 @@ $("#country-continent")?.addEventListener("change", renderCountryList);
 // settings wiring
 $("#set-text").addEventListener("change", (e) => { settings.text = e.target.value; saveSettings(); applySettings(); });
 $("#set-contrast").addEventListener("change", (e) => { settings.contrast = e.target.checked; saveSettings(); applySettings(); });
-$("#set-motion").addEventListener("change", (e) => { settings.reduceMotion = e.target.checked; saveSettings(); applySettings(); });
+$("#set-motion").addEventListener("change", (e) => { settings.reduceMotion = e.target.checked; saveSettings(); applySettings(); if (e.target.checked && gpuCanvas) gpuCanvas.style.display = "none"; });
 $("#set-shake").addEventListener("change", (e) => { settings.shake = e.target.checked; saveSettings(); });
 $("#set-audio").addEventListener("change", (e) => { settings.audio = e.target.checked; saveSettings(); applySettings(); if (settings.audio) tone(660, 0.1); });
 $("#set-subtitles").addEventListener("change", (e) => { settings.subtitles = e.target.checked; saveSettings(); renderRadio(); });
