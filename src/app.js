@@ -1,0 +1,777 @@
+import {
+  createCampaign, beginNextOperation, tickHour, refreshAssignments, applyTask,
+  regionById, globalObjectives, formatClock, phaseName, servicesAvg, suppliesAvg,
+  ROLES, TASK_TYPES, THEATERS, ROUTES, RANK_LADDER, rankFor, unlockedCosmetics, OP_NAME,
+} from "./sim.js";
+const $ = (s, el = document) => el.querySelector(s);
+const $$ = (s, el = document) => [...el.querySelectorAll(s)];
+const clamp = (v, a = 0, b = 100) => Math.max(a, Math.min(b, v));
+const fmtT = (t) => `Day ${Math.floor(t / 1440) + 1} ${String(Math.floor((t % 1440) / 60)).padStart(2, "0")}:${String(Math.floor(t % 60)).padStart(2, "0")}`;
+const fmtPop = (p) => p >= 1000 ? `${Math.round(p / 1000)}k` : `${p}`;
+const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+
+const SAVE_KEY = "ww4_save_v1", SET_KEY = "ww4_settings_v1";
+const SEC_PER_SIM_HOUR = 12; // prototype time compression: a 7-day operation fits a few sittings
+const AWAY_CAP_H = 72;
+
+// ---------------- settings ----------------
+let savedSettings = {};
+try { savedSettings = JSON.parse(localStorage.getItem(SET_KEY) || "{}"); } catch (e) { savedSettings = {}; }
+const settings = Object.assign(
+  { text: "m", contrast: false, reduceMotion: false, shake: true, audio: false, subtitles: true, speed: 1, chSquad: true, chRegion: true, chCommand: true },
+  savedSettings,
+);
+function saveSettings() { localStorage.setItem(SET_KEY, JSON.stringify(settings)); }
+function applySettings() {
+  document.body.classList.toggle("hc", settings.contrast);
+  document.body.classList.toggle("reduce-motion", settings.reduceMotion);
+  document.body.classList.remove("text-s", "text-l");
+  if (settings.text === "s") document.body.classList.add("text-s");
+  if (settings.text === "l") document.body.classList.add("text-l");
+  $("#set-text").value = settings.text;
+  $("#set-contrast").checked = settings.contrast;
+  $("#set-motion").checked = settings.reduceMotion;
+  $("#set-shake").checked = settings.shake;
+  $("#set-audio").checked = settings.audio;
+  $("#set-subtitles").checked = settings.subtitles;
+  $("#ch-squad").checked = settings.chSquad;
+  $("#ch-region").checked = settings.chRegion;
+  $("#ch-command").checked = settings.chCommand;
+  $$(".speed-btn").forEach((b) => b.classList.toggle("active", +b.dataset.speed === settings.speed));
+}
+
+// ---------------- campaign load / persistence / away catch-up ----------------
+let state = null;
+let freshInstall = false;
+let awayEvents = [], awayHours = 0;
+try {
+  const raw = localStorage.getItem(SAVE_KEY);
+  if (raw) {
+    state = JSON.parse(raw);
+    const elapsedH = Math.min(AWAY_CAP_H, Math.floor((Date.now() - (state.lastSeenAt || Date.now())) / 1000 / SEC_PER_SIM_HOUR));
+    if (elapsedH >= 1 && !state.outcome) {
+      awayHours = elapsedH;
+      for (let i = 0; i < elapsedH; i++) awayEvents.push(...tickHour(state, true));
+      awayEvents = awayEvents.slice(-12);
+    }
+    state.player.stats.sessions = (state.player.stats.sessions || 1) + 1;
+  }
+} catch (e) { state = null; }
+if (!state || state.version !== 1 || !Array.isArray(state.regions)) { state = createCampaign(); freshInstall = true; }
+state.lastSeenAt = Date.now();
+
+function save() {
+  state.updatedAt = Date.now(); state.lastSeenAt = Date.now();
+  try { localStorage.setItem(SAVE_KEY, JSON.stringify(state)); $("#foot-save").firstChild.textContent = `Saved locally · `; } catch (e) { /* storage full/blocked: keep playing */ }
+}
+window.addEventListener("beforeunload", save);
+document.addEventListener("visibilitychange", () => { if (document.visibilityState === "hidden") save(); });
+
+let selectedRegionId = state.player.lastRegionId || state.assignments[0]?.regionId || "vess";
+const radioLog = [];
+let audioCtx = null;
+function tone(f = 660, d = 0.09) {
+  if (!settings.audio) return;
+  try {
+    audioCtx = audioCtx || new (window.AudioContext || window.webkitAudioContext)();
+    const o = audioCtx.createOscillator(), g = audioCtx.createGain();
+    o.frequency.value = f; o.type = "sine";
+    g.gain.setValueAtTime(0.06, audioCtx.currentTime);
+    g.gain.exponentialRampToValueAtTime(0.001, audioCtx.currentTime + d);
+    o.connect(g).connect(audioCtx.destination); o.start(); o.stop(audioCtx.currentTime + d);
+  } catch (e) { /* audio is optional */ }
+}
+function radio(channel, text) {
+  if (channel === "squad" && !settings.chSquad) return;
+  if (channel === "region" && !settings.chRegion) return;
+  if (channel === "command" && !settings.chCommand) return;
+  radioLog.unshift({ t: state.simMinutes, channel, text });
+  if (radioLog.length > 40) radioLog.length = 40;
+  renderRadio();
+  if (settings.audio) tone(channel === "command" ? 520 : 740, 0.05);
+}
+function renderRadio() {
+  const log = $("#radio-log"); if (!log) return;
+  log.style.display = settings.subtitles ? "" : "none";
+  log.innerHTML = radioLog.length
+    ? radioLog.map((r) => `<li><span class="r-time">${fmtT(r.t)} · ${esc(r.channel)}</span>${esc(r.text)}</li>`).join("")
+    : `<li class="hint">No traffic yet. Deploy and the net comes alive.</li>`;
+}
+
+// ---------------- views ----------------
+let currentView = "ops";
+function showView(v) {
+  currentView = v;
+  $$(".tab").forEach((t) => t.classList.toggle("active", t.dataset.view === v));
+  $$("[data-panel]").forEach((p) => p.classList.toggle("active", p.dataset.panel === v));
+}
+$$(".tab").forEach((b) => b.addEventListener("click", () => showView(b.dataset.view)));
+$$("[data-goto]").forEach((b) => b.addEventListener("click", () => showView(b.dataset.goto)));
+
+// ---------------- modal ----------------
+function showModal(title, html, actionLabel = null, onAction = null) {
+  $("#modal-title").textContent = title;
+  $("#modal-body").innerHTML = html;
+  const act = $("#modal-action");
+  act.classList.toggle("hidden", !actionLabel);
+  act.textContent = actionLabel || "";
+  act.onclick = () => { hideModal(); onAction && onAction(); };
+  $("#modal-backdrop").classList.remove("hidden");
+  $("#modal-close").focus();
+}
+function hideModal() { $("#modal-backdrop").classList.add("hidden"); }
+$("#modal-close").addEventListener("click", hideModal);
+$("#modal-backdrop").addEventListener("click", (e) => { if (e.target.id === "modal-backdrop") hideModal(); });
+
+function briefingHTML() {
+  const rs = state.regions;
+  const held = rs.filter((r) => r.control >= 60).length;
+  const worst = [...rs].sort((a, b) => servicesAvg(a) - servicesAvg(b))[0];
+  return `<p><b>${esc(state.player.callsign)}</b> — you are one participant in a seven-day fictional war. The world
+    runs on the server clock whether you are online or not; people here act, weather moves, supplies are spent.</p>
+    <ul>
+      <li><b>This sitting:</b> pick an assignment → deploy to the tactical view → move with WASD, work each marked point with your squad beside you.</li>
+      <li><b>Roles:</b> Transport, Engineering, Medical, Comms, Recon, Frontline or Command — every role matters, every role can do every task.</li>
+      <li><b>Now:</b> ${held} of ${rs.length} regions firmly held · weakest services in <b>${esc(worst.name)}</b> (${Math.round(servicesAvg(worst))}/100) · ${esc(phaseName(state))}.</li>
+      <li><b>Leaving is safe:</b> close the tab. Come back and the Chronicle will tell you what changed while you were away.</li>
+    </ul>
+    <p class="hint">Prototype time runs faster than the seven real days in the design: 1 sim-hour ≈ ${SEC_PER_SIM_HOUR}s at 1× (4× is available). Your world is saved on this device; see <code>supabase/schema.sql</code> for the persistent-server build.</p>`;
+}
+
+// ---------------- rendering ----------------
+function barHTML(v, label) {
+  const cls = v < 35 ? "low" : v < 55 ? "mid" : "";
+  return `<span class="sr"><span>${esc(label)}</span><span><span class="bar ${cls}"><i style="width:${Math.round(clamp(v))}%"></i></span> ${Math.round(v)}</span></span>`;
+}
+function controlLabel(r) { return r.control >= 60 ? "Friendly held ●" : r.control < 35 ? "Opposing held ■" : "Contested ◆"; }
+
+function renderHeader() {
+  $("#clock").textContent = `${formatClock(state)} · ${state.outcome ? "Recovery" : ""}`;
+  $("#phase").textContent = phaseName(state);
+  const role = ROLES[state.player.role];
+  $("#chip-text").textContent = `${state.player.callsign} · ${role ? role.name : state.player.role}`;
+  $("#chip-dot").style.background = state.player.cosmetics.accent || "#d7a441";
+  $("#tab-region").textContent = regionById(state, selectedRegionId)?.name || "—";
+  $("#objectives").innerHTML = globalObjectives(state).map((o) => `
+    <li><span class="obj-title">${esc(o.title)}</span> <span class="pill">${o.current} / ${o.target}</span>
+    <div class="hint">${esc(o.desc)}</div>
+    <span class="bar ${o.current >= o.target ? "" : "mid"}" style="width:100%"><i style="width:${Math.min(100, (o.current / o.target) * 100)}%"></i></span></li>`).join("");
+  $("#btn-newop").classList.toggle("hidden", !state.outcome);
+  $("#away-note").textContent = awayHours ? `While you were away: the world advanced ${awayHours} sim-hour(s). See the briefing summary below.` : "";
+}
+
+function characterLines() {
+  const rs = state.regions;
+  const avgMorale = Math.round(rs.reduce((a, r) => a + r.morale, 0) / rs.length);
+  const worst = [...rs].sort((a, b) => a.stability - b.stability)[0];
+  const lines = {
+    "Sgt. Mara Venn": avgMorale >= 55
+      ? "Morale is holding. That is not luck — people are seeing repairs finished and promises kept. Keep it that way."
+      : "Morale is thin out there. It recovers when work finishes and word gets around. Finish things.",
+    "Tomas Rehl": worst.infra.power < 45
+      ? `${worst.name} needs power before anything else stacks on it. I can do the rest once the lights are honest.`
+      : "Once the power's steady, water and comms stop arguing with each other. Sequence matters.",
+    "Dr. Ines Kova": "Rest is a supply. Treat it like one — rotate out, eat properly, then go back and be useful longer.",
+    "Cpl. Jax Oduya": (state.player.stats.recon || 0) > 0
+      ? "Your surveys are making the map honest. Half this war is just finding out what's actually true."
+      : "Half this war is finding out what's actually true. Recon turns rumour into reports the whole line can use.",
+  };
+  const phase = state.tickCount % 2;
+  return state.squad.map((s) => {
+    let line = lines[s.name] || s.note;
+    if (phase === 1 && s.name === "Dr. Ines Kova") line = "Quiet shift, good shift. Quiet is what recovery sounds like from inside a clinic.";
+    if (phase === 1 && s.name === "Tomas Rehl") line = "A repaired street is a sentence people can read. They notice. They always notice.";
+    return `<div class="character"><b>${esc(s.name)} — ${esc(ROLES[s.role]?.name || s.role)}</b>${esc(line)}</div>`;
+  }).join("");
+}
+
+function renderOps() {
+  const list = $("#assignment-list");
+  list.innerHTML = state.assignments.slice(0, 6).map((a, i) => {
+    const r = regionById(state, a.regionId);
+    const match = a.preferredRoles.includes(state.player.role);
+    return `<div class="assignment ${i === 0 ? "recommended" : ""}">
+      <div class="a-top"><span class="a-title">${esc(a.title)}</span><span class="urgency ${a.urgency >= 72 ? "hot" : ""}">Urgency ${a.urgency}${i === 0 ? " · recommended" : ""}</span></div>
+      <div class="hint">${esc(a.desc)} ${match ? "<b>Your role is a strong match.</b>" : ""}</div>
+      <div>${a.preferredRoles.map((x) => `<span class="tag">${esc(ROLES[x]?.icon || "")} ${esc(ROLES[x]?.name || x)}</span>`).join("")}
+      <span class="tag">${esc(r?.weather || "")} · control ${Math.round(r?.control ?? 0)}</span></div>
+      <button class="btn small primary" data-deploy="${esc(a.id)}">Deploy</button>
+    </div>`;
+  }).join("") || `<p class="hint">No assignments right now — the world is briefly quiet. It will not stay that way.</p>`;
+  $$("[data-deploy]", list).forEach((b) => b.addEventListener("click", () => deployAssignment(b.dataset.deploy)));
+
+  $("#character-lines").innerHTML = characterLines();
+  $("#squad-list").innerHTML = state.squad.map((s) => `
+    <li><b>${esc(s.name)}</b> · ${esc(ROLES[s.role]?.name || s.role)} — cohesion ${Math.round(s.cohesion)}<br><span class="hint">${esc(s.note)} Status: ${esc(s.status)}</span></li>`).join("");
+  $("#wire").innerHTML = state.chronicle.slice(0, 6).map((c) => `
+    <li>${esc(c.text)}<br><span class="w-meta">${fmtT(c.t)} · ${esc(c.kind)} · confidence ${c.confidence}%</span></li>`).join("");
+
+  // role picker
+  const rp = $("#role-picker");
+  rp.innerHTML = Object.entries(ROLES).map(([k, v]) => `<button class="role-btn ${state.player.role === k ? "active" : ""}" data-role="${k}" title="${esc(v.desc)}">${v.icon} ${esc(v.name)}</button>`).join("");
+  $$("[data-role]", rp).forEach((b) => b.addEventListener("click", () => {
+    state.player.role = b.dataset.role;
+    refreshAssignments(state, true); save(); renderAll();
+    radio("squad", `${state.player.callsign} takes responsibility for ${ROLES[b.dataset.role].name} work.`);
+  }));
+  const rd = rp.parentElement.querySelector(".role-desc");
+  if (rd) rd.remove();
+  const p = document.createElement("p"); p.className = "role-desc";
+  p.textContent = ROLES[state.player.role]?.desc || "";
+  rp.after(p);
+}
+
+function shapeFor(r) {
+  if (r.control >= 60) return { fill: "#7fb069", glyph: "●", pts: null };
+  if (r.control < 35) return { fill: "#e07a5f", glyph: "■", pts: null };
+  return { fill: "#d7a441", glyph: "◆", pts: null };
+}
+function nodeSVG(r) {
+  const s = shapeFor(r);
+  const sel = r.id === selectedRegionId;
+  let shape;
+  if (s.glyph === "●") shape = `<circle cx="0" cy="0" r="2.3" fill="${s.fill}" stroke="#0b0f16" stroke-width="0.5"/>`;
+  else if (s.glyph === "■") shape = `<rect x="-2.1" y="-2.1" width="4.2" height="4.2" rx="0.6" fill="${s.fill}" stroke="#0b0f16" stroke-width="0.5"/>`;
+  else shape = `<rect x="-1.9" y="-1.9" width="3.8" height="3.8" rx="0.5" fill="${s.fill}" stroke="#0b0f16" stroke-width="0.5" transform="rotate(45)"/>`;
+  const labelDy = r.y > 52 ? -4.2 : 4.6;
+  return `<g class="node ${sel ? "selected" : ""}" tabindex="0" role="button" data-region="${r.id}"
+    aria-label="${esc(r.name)}, ${esc(controlLabel(r))}, control ${Math.round(r.control)} percent. Activate to inspect.">
+    <circle class="halo" cx="0" cy="0" r="3.6" fill="#fff" opacity="0.12"/>
+    <g transform="translate(${r.x},${r.y})">${shape}
+      <text x="0" y="${labelDy}" text-anchor="middle">${esc(r.name)}</text>
+      <text class="sub" x="0" y="${labelDy + (labelDy < 0 ? -2.6 : 2.8)}" text-anchor="middle">${s.glyph} ${Math.round(r.control)} · ${esc(r.weather)}</text>
+    </g></g>`;
+}
+function renderMap() {
+  const wrap = $("#map-wrap");
+  const routes = ROUTES.map(([a, b, kind]) => {
+    const ra = regionById(state, a), rb = regionById(state, b);
+    const degraded = Math.min(ra.infra.roads, rb.infra.roads) < 45 || Math.min(ra.control, rb.control) < 35;
+    return `<line x1="${ra.x}" y1="${ra.y}" x2="${rb.x}" y2="${rb.y}" stroke="${degraded ? "#e07a5f" : "#5bc0de"}" stroke-width="0.45" stroke-dasharray="${degraded ? "1.4 1.2" : kind === "sea" ? "0.2 1.6" : "3 1.4"}" stroke-linecap="round" opacity="0.85"/>`;
+  }).join("");
+  const land = `
+    <path d="M2,7 L30,2 L44,10 L42,26 L30,36 L10,34 L2,20 Z" fill="#1d2837" stroke="#33465f" stroke-width="0.5"/>
+    <path d="M34,22 L62,18 L74,30 L72,58 L48,68 L32,48 L30,28 Z" fill="#1d2837" stroke="#33465f" stroke-width="0.5"/>
+    <path d="M26,54 L52,52 L70,68 L62,85 L32,85 L22,64 Z" fill="#1d2837" stroke="#33465f" stroke-width="0.5"/>
+    <ellipse cx="75" cy="30" rx="11" ry="6.5" fill="#1d2837" stroke="#33465f" stroke-width="0.5"/>
+    <ellipse cx="89" cy="45" rx="8" ry="5" fill="#1d2837" stroke="#33465f" stroke-width="0.5"/>
+    <text x="14" y="8" fill="#6b788e" font-size="2.6" font-weight="700" letter-spacing="0.4">NORTHMARK</text>
+    <text x="26" y="83" fill="#6b788e" font-size="2.6" font-weight="700" letter-spacing="0.4">SOLMERE</text>
+    <text x="68" y="24" fill="#6b788e" font-size="2.6" font-weight="700" letter-spacing="0.4">KESTREL ISLES</text>
+    <text x="46" y="16" fill="#6b788e" font-size="2.6" font-weight="700" letter-spacing="0.4">HIGHPASS</text>`;
+  wrap.innerHTML = `<svg viewBox="0 0 100 90" role="group" aria-label="Operational map of the fictional world. Twelve regions.">${land}${routes}${state.regions.map(nodeSVG).join("")}</svg>`;
+  $$(".node", wrap).forEach((n) => {
+    n.addEventListener("click", () => selectRegion(n.dataset.region));
+    n.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); selectRegion(n.dataset.region); } });
+  });
+}
+
+function selectRegion(id) {
+  selectedRegionId = id;
+  state.player.lastRegionId = id;
+  renderMap(); renderInspector(); renderHeader();
+}
+function renderInspector() {
+  const r = regionById(state, selectedRegionId); if (!r) return;
+  const th = THEATERS[r.theater];
+  const warns = [];
+  for (const [k, v] of Object.entries(r.supplies)) if (v < 35) warns.push(`${k} ${Math.round(v)}`);
+  for (const [k, v] of Object.entries(r.infra)) if (v < 40) warns.push(`${k} ${Math.round(v)}`);
+  const here = state.assignments.filter((a) => a.regionId === r.id);
+  $("#inspector").innerHTML = `
+    <p class="kicker">${esc(th.name)} · ${esc(r.type)}</p>
+    <h2>${esc(r.name)}</h2>
+    <p class="hint">${esc(r.blurb)}</p>
+    <div class="meter"><div class="m-label"><span>Control — ${esc(controlLabel(r))}</span><span>${Math.round(r.control)}/100</span></div>
+      <div class="control-meter" role="img" aria-label="Control ${Math.round(r.control)} of 100, ${esc(controlLabel(r))}"><i style="left:${r.control}%"></i></div>
+      <div class="m-label"><span>■ opposing</span><span>◆ contested</span><span>friendly ●</span></div></div>
+    <div class="stat-rows">
+      <span class="sr"><span>Weather now</span><b>${esc(r.weather)} · ${Math.round(r.temp)}°C · wind ${r.wind}</b></span>
+      <span class="sr"><span>Forecast</span><span>${esc(r.forecast)} (confidence ${Math.round(r.forecastConfidence)}%)</span></span>
+      <span class="sr"><span>Last verified report</span><span>${r.reportAgeH} sim-hour(s) ago</span></span>
+      <span class="sr"><span>Population</span><span>${fmtPop(r.pop)} · ${Math.round(r.displaced)}% displaced</span></span>
+      <span class="sr"><span>Stability / morale</span><span>${Math.round(r.stability)} / ${Math.round(r.morale)}</span></span>
+    </div>
+    <h3>Services</h3><div class="stat-rows">${Object.entries(r.infra).map(([k, v]) => barHTML(v, k)).join("")}</div>
+    <h3>Supplies</h3><div class="stat-rows">${Object.entries(r.supplies).map(([k, v]) => barHTML(v, k)).join("")}</div>
+    ${warns.length ? `<p style="margin-top:.6rem">${warns.map((w) => `<span class="tag warn">⚠ ${esc(w)}</span>`).join("")}</p>` : ""}
+    <h3>Work available here</h3>
+    ${here.length ? here.map((a) => `<div class="assignment"><span class="a-title">${esc(a.title)}</span><div class="hint">${esc(a.desc)}</div>
+      <button class="btn small primary" data-deploy="${esc(a.id)}">Deploy — ${esc(TASK_TYPES[a.type]?.verb || "work")}</button></div>`).join("")
+      : `<p class="hint">No urgent task queued here right now. The picture will change as supplies and weather move — check back after a few sim-hours.</p>`}
+    <button class="btn small" id="btn-deploy-region" ${here.length ? "disabled" : ""}>${here.length ? "Pick an assignment above" : "No assignment — survey instead"}</button>
+    <p class="hint" style="margin-top:.5rem">Travel is abstracted at this layer (theater distances still shape routes and weather). Locally, you arrive with your squad at the region's working ground.</p>`;
+  $$("[data-deploy]", $("#inspector")).forEach((b) => b.addEventListener("click", () => deployAssignment(b.dataset.deploy)));
+  const bd = $("#btn-deploy-region");
+  if (bd && !here.length) bd.addEventListener("click", () => {
+    let syn = { id: `${r.id}-recon-${state.tickCount}`, regionId: r.id, type: "recon", field: "comms", urgency: 50, title: `Survey & verify reports — ${r.name}`, desc: `Verify ${r.name}'s picture on the ground.`, preferredRoles: ["recon", "comms"], points: 3 };
+    state.assignments.unshift(syn); deployAssignment(syn.id);
+  });
+}
+
+function renderChronicle() {
+  const only = $("#chronicle-tasksonly")?.checked;
+  const items = state.chronicle.filter((c) => !only || c.kind === "task" || c.kind === "order" || c.kind === "operation");
+  $("#chronicle-list").innerHTML = items.slice(0, 120).map((c) => `
+    <li class="k-${esc(c.kind)}">${esc(c.text)}<span class="c-meta">${fmtT(c.t)} · ${esc(c.kind)} · confidence ${c.confidence}%${c.regionId ? " · " + esc(regionById(state, c.regionId)?.name || c.regionId) : ""}</span></li>`).join("")
+    || `<li>No entries match.</li>`;
+  $("#archive-list").innerHTML = state.archive.length
+    ? state.archive.map((a) => `<li><b>${esc(a.name)}</b> — ${esc(a.outcome || "—")} (${a.score ?? "—"}/100) · ${a.tasks} tasks by you · ${a.regionsHeld} regions held at close</li>`).join("")
+    : `<li class="hint">None yet. Finished operations are archived here permanently — history is not reset when a new operation begins.</li>`;
+}
+
+function renderRecord() {
+  const rank = rankFor(state.player.stats.tasksCompleted);
+  const next = RANK_LADDER.find(([n]) => n > state.player.stats.tasksCompleted);
+  $("#rank-line").innerHTML = `Rank: <b>${esc(rank)}</b> · ${state.player.stats.tasksCompleted} tasks completed${next ? ` · next rank at ${next[0]} tasks` : " · senior-most rank earned"}`;
+  const labels = { tasksCompleted: "Tasks completed", deliveries: "Deliveries", repairs: "Repairs", medicalAid: "Medical aid", recon: "Surveys", relayWork: "Relay work", civilianSupport: "Civilian support", routesSecured: "Routes secured", teamwork: "Teamwork", sessions: "Sessions" };
+  $("#stats-grid").innerHTML = Object.entries(labels).map(([k, v]) => `<div class="stat-box"><b>${state.player.stats[k] || 0}</b>${v}</div>`).join("");
+  const un = unlockedCosmetics(state);
+  const row = (title, key, options, all) => `
+    <div class="cosmetics-row"><b>${title}</b><div class="opts">
+      ${all.map((o) => { const ok = options.includes(o); const active = state.player.cosmetics[key] === o;
+        return `<button class="cos-opt ${active ? "active" : ""}" data-cos="${key}" data-val="${esc(o)}" ${ok ? "" : "disabled"} title="${ok ? "Wear it" : "Earn it with more tasks"}">${active ? "✓ " : ""}${esc(o)}${ok ? "" : " 🔒"}</button>`; }).join("")}
+    </div></div>`;
+  $("#cosmetics").innerHTML =
+    row("Insignia", "insignia", un.insignia, ["Lantern", "Bridge", "Harbour", "Summit", "Fieldpost"]) +
+    row("Vehicle paint", "paint", un.paint, ["Olive Drab", "Harbour Grey", "Snowline White", "Solmere Tan", "Night Slate"]) +
+    `<div class="cosmetics-row"><b>Accent</b><div class="opts">${["#d7a441", "#7fb069", "#5bc0de", "#e07a5f", "#b8a9e8"].map((c) => {
+      const ok = un.accent.includes(c); const active = state.player.cosmetics.accent === c;
+      return `<button class="cos-opt ${active ? "active" : ""}" data-cos="accent" data-val="${c}" ${ok ? "" : "disabled"}><span style="display:inline-block;width:.8rem;height:.8rem;border-radius:50%;background:${c};vertical-align:-2px"></span> ${ok ? (active ? "✓ Equipped" : "Equip") : "🔒"}</button>`; }).join("")}</div></div>`;
+  $$("[data-cos]").forEach((b) => b.addEventListener("click", () => {
+    state.player.cosmetics[b.dataset.cos] = b.dataset.val; save(); renderAll();
+  }));
+}
+
+function renderAll() { renderHeader(); renderOps(); renderMap(); renderInspector(); renderChronicle(); renderRecord(); updateTacHud(); }
+
+// ---------------- tactical layer ----------------
+const canvas = $("#tac-canvas"), ctx = canvas.getContext("2d");
+let tac = null;
+const keys = new Set(); let joyVec = { x: 0, y: 0 }, workHold = false;
+let squadMode = "follow"; // follow | hold | assist
+const TASK_GLYPH = { delivery: "▦", repair: "⚙", medical: "✚", recon: "◎", comms: "≋", civilian: "♥", secure: "◆" };
+const PAINTS = { "Olive Drab": "#5b6636", "Harbour Grey": "#6b7684", "Snowline White": "#cfd6dd", "Solmere Tan": "#b0925a", "Night Slate": "#3b4353" };
+
+function seededRand(seedStr) {
+  let h = 2166136261; for (const c of String(seedStr)) { h ^= c.charCodeAt(0); h = Math.imul(h, 16777619); }
+  return () => { h = Math.imul(h ^ (h >>> 13), 0x5bd1e995); return ((h >>> 8) % 10000) / 10000; };
+}
+function deployAssignment(assignmentId) {
+  const a = state.assignments.find((x) => x.id === assignmentId);
+  if (!a) return;
+  selectedRegionId = a.regionId;
+  const r = regionById(state, a.regionId);
+  const rnd = seededRand(r.id + a.type);
+  const buildings = [];
+  const nB = r.type === "city" ? 26 : r.type === "port" ? 18 : r.type === "industrial" ? 20 : 10;
+  for (let i = 0; i < nB; i++) {
+    buildings.push({ x: 30 + rnd() * 890, y: 30 + rnd() * 470, w: 34 + rnd() * 70, h: 26 + rnd() * 52, dmg: rnd() < r.damage / 130 });
+  }
+  const pts = [];
+  for (let i = 0; i < a.points; i++) {
+    let x, y, tries = 0;
+    do { x = 90 + rnd() * 790; y = 80 + rnd() * 390; tries++; }
+    while (tries < 20 && buildings.some((b) => x > b.x - 30 && x < b.x + b.w + 30 && y > b.y - 30 && y < b.y + b.h + 30));
+    pts.push({ x, y, done: false, progress: 0 });
+  }
+  const civs = Array.from({ length: 7 }, (_, i) => ({
+    x: 60 + rnd() * 840, y: 60 + rnd() * 420, hx: 60 + rnd() * 840, hy: 60 + rnd() * 420,
+    wx: 60 + rnd() * 840, wy: 60 + rnd() * 420, ph: rnd() * 6.28, i,
+  }));
+  const patrols = Array.from({ length: 2 }, (_, i) => ({
+    x: 120 + i * 380, y: 120 + i * 200, ax: 120 + rnd() * 300, ay: 100 + rnd() * 200, bx: 560 + rnd() * 300, by: 300 + rnd() * 180, t: rnd(), dir: 1,
+  }));
+  tac = {
+    assignment: a, region: r, buildings, points: pts, civs, patrols,
+    player: { x: 70, y: 460, vx: 0, vy: 0, angle: 0, inTruck: false },
+    truck: { x: 150, y: 440, angle: 0 },
+    mates: state.squad.map((s, i) => ({ name: s.name, role: s.role, x: 40 + i * 26, y: 480 - i * 8, hx: 40 + i * 26, hy: 480 - i * 8 })),
+    holdPos: null, particles: Array.from({ length: 70 }, () => ({ x: Math.random() * 960, y: Math.random() * 540, s: 0.5 + Math.random() })),
+    done: false, time: 0,
+  };
+  squadMode = "follow";
+  $("#squad-mode").textContent = "Squad order: Follow";
+  $("#tac-title").textContent = `Tactical — ${r.name}`;
+  $("#tac-brief").textContent = `${a.title}. ${a.desc} ${TASK_TYPES[a.type]?.verb} at each marked point (${TASK_GLYPH[a.type] || "◆"}). HQ is bottom-left; the truck waits nearby.`;
+  showView("tactical");
+  renderAll(); updateTacHud();
+  radio("squad", `${state.player.callsign} on the ground at ${r.name} with squad. ${a.title}.`);
+  radio("region", `${r.name} conditions: ${r.weather}, control ${Math.round(r.control)}. Report age ${r.reportAgeH}h.`);
+  canvas.focus({ preventScroll: true });
+}
+function pointsDone() { return tac ? tac.points.filter((p) => p.done).length : 0; }
+function updateTacHud() {
+  $("#fatigue-bar").style.width = `${Math.round(state.player.fatigue)}%`;
+  if (tac) $("#points-done").textContent = `${pointsDone()} / ${tac.assignment.points}`;
+}
+function tacStatus(t) { $("#tac-status").textContent = t; }
+
+function completeTactical(partial = false) {
+  if (!tac || tac.done) return;
+  tac.done = true;
+  const donePts = partial ? Math.max(1, pointsDone()) : tac.assignment.points;
+  const res = applyTask(state, tac.assignment, partial ? "tactical (partial — banked and returned)" : "tactical", donePts);
+  save(); renderAll();
+  tone(880, 0.15);
+  radio("command", res.summary);
+  const next = state.assignments[0];
+  showModal(partial ? "Work banked — returned to the Operations Room" : "Assignment complete",
+    `<p>${esc(res.summary)}</p><p>The change is permanent: it is in the Chronicle and everyone on the line can see it.
+     ${res.roleMatch ? "Your role matched this work, so it counted in full." : "Off-role work still counts — just a little slower."}</p>
+     <p class="hint">${esc(regionById(state, tac.region.id)?.weather || "")} conditions held; patrols were screened by your squad where they could be.</p>`,
+    next ? "Deploy to next recommended assignment" : null,
+    next ? () => deployAssignment(next.id) : null);
+  tac = null;
+}
+
+function updateTactical(dt) {
+  if (!tac || currentView !== "tactical") return;
+  const p = tac.player, r = tac.region;
+  let ix = (keys.has("arrowright") || keys.has("d") ? 1 : 0) - (keys.has("arrowleft") || keys.has("a") ? 1 : 0) + joyVec.x;
+  let iy = (keys.has("arrowdown") || keys.has("s") ? 1 : 0) - (keys.has("arrowup") || keys.has("w") ? 1 : 0) + joyVec.y;
+  const len = Math.hypot(ix, iy); if (len > 1) { ix /= len; iy /= len; }
+  const tired = state.player.fatigue / 100;
+  const maxSp = p.inTruck ? 330 : 175 * (1 - tired * 0.45) * (r.weather === "Snow" || r.weather === "Storm" ? 0.82 : 1);
+  p.vx += (ix * maxSp - p.vx) * Math.min(1, dt * 6);
+  p.vy += (iy * maxSp - p.vy) * Math.min(1, dt * 6);
+  p.x = clamp(p.x + p.vx * dt, 18, 942); p.y = clamp(p.y + p.vy * dt, 18, 522);
+  if (len > 0.1) p.angle = Math.atan2(iy, ix);
+  if (p.inTruck) { tac.truck.x = p.x; tac.truck.y = p.y; tac.truck.angle = p.angle; }
+  // building collision (soft push-out, on foot only)
+  if (!p.inTruck) for (const b of tac.buildings) {
+    if (p.x > b.x - 12 && p.x < b.x + b.w + 12 && p.y > b.y - 12 && p.y < b.y + b.h + 12) {
+      const dxl = Math.abs(p.x - (b.x - 12)), dxr = Math.abs(p.x - (b.x + b.w + 12));
+      const dyt = Math.abs(p.y - (b.y - 12)), dyb = Math.abs(p.y - (b.y + b.h + 12));
+      const m = Math.min(dxl, dxr, dyt, dyb);
+      if (m === dxl) p.x = b.x - 12; else if (m === dxr) p.x = b.x + b.w + 12;
+      else if (m === dyt) p.y = b.y - 12; else p.y = b.y + b.h + 12;
+    }
+  }
+  // patrols pace between their bounds
+  for (const pa of tac.patrols) {
+    pa.t += dt * 0.07 * pa.dir;
+    if (pa.t > 1) { pa.t = 1; pa.dir = -1; } if (pa.t < 0) { pa.t = 0; pa.dir = 1; }
+    pa.x = pa.ax + (pa.bx - pa.ax) * pa.t; pa.y = pa.ay + (pa.by - pa.ay) * pa.t;
+  }
+  // squad mates
+  const assistPt = tac.points.find((q) => !q.done);
+  tac.mates.forEach((m, i) => {
+    let tx, ty;
+    if (squadMode === "hold" && tac.holdPos) { tx = tac.holdPos.x + (i - 1) * 24; ty = tac.holdPos.y + (i - 1) * 12; }
+    else if (squadMode === "assist" && assistPt && !p.inTruck) { tx = assistPt.x + (i - 1) * 30; ty = assistPt.y + 22; }
+    else { tx = p.x - Math.cos(p.angle) * (34 + i * 14) + (i - 1) * 20; ty = p.y - Math.sin(p.angle) * (34 + i * 14) + (i - 1) * 14; }
+    m.x += (tx - m.x) * Math.min(1, dt * 3.2); m.y += (ty - m.y) * Math.min(1, dt * 3.2);
+  });
+  // civilians run home↔work routines
+  for (const c of tac.civs) {
+    c.ph += dt * 0.11;
+    const t = (Math.sin(c.ph) + 1) / 2;
+    c.x = c.hx + (c.wx - c.hx) * t; c.y = c.hy + (c.wy - c.hy) * t;
+  }
+  // working at a point
+  const nearest = !p.inTruck && tac.points.filter((q) => !q.done).sort((a, b) => Math.hypot(a.x - p.x, a.y - p.y) - Math.hypot(b.x - p.x, b.y - p.y))[0];
+  const nearPatrol = tac.patrols.some((pa) => Math.hypot(pa.x - p.x, pa.y - p.y) < 78);
+  const squadScreens = squadMode === "assist" || tac.mates.some((m) => Math.hypot(m.x - p.x, m.y - p.y) < 90);
+  const working = (keys.has("e") || workHold) && nearest && Math.hypot(nearest.x - p.x, nearest.y - p.y) < 52;
+  if (working) {
+    if (nearPatrol && !squadScreens) {
+      tacStatus("Opposing patrol (◆) nearby — work is paused. Reposition, or order the squad to assist.");
+    } else {
+      const roleMatch = ROLES[state.player.role]?.tasks.includes(tac.assignment.type);
+      nearest.progress += dt * (roleMatch ? 0.42 : 0.26) * (nearPatrol && squadScreens ? 0.75 : 1);
+      state.player.fatigue = clamp(state.player.fatigue + dt * 1.5);
+      tacStatus(`${TASK_TYPES[tac.assignment.type]?.verb}… ${nearest.done ? "" : Math.round(nearest.progress * 100)}%`);
+      if (nearest.progress >= 1) {
+        nearest.done = true; tone(920, 0.12); updateTacHud();
+        radio("squad", `Point secured at ${r.name}. ${pointsDone()} of ${tac.assignment.points} done.`);
+        if (pointsDone() >= tac.assignment.points) { completeTactical(false); return; }
+      }
+    }
+  } else if (len > 0.15) tacStatus(p.inTruck ? "Driving the transport." : "Moving.");
+  else if (nearest && Math.hypot(nearest.x - p.x, nearest.y - p.y) < 52) tacStatus(`Hold E / WORK to ${TASK_TYPES[tac.assignment.type]?.verb.toLowerCase()}.`);
+  else tacStatus("Follow the ◆/✚/⚙ markers. HQ rest is bottom-left.");
+  updateTacHud();
+}
+
+function drawTactical() {
+  if (!tac) {
+    ctx.fillStyle = "#11161f"; ctx.fillRect(0, 0, 960, 540);
+    ctx.fillStyle = "#9aa7ba"; ctx.font = "600 22px system-ui"; ctx.textAlign = "center";
+    ctx.fillText("Not deployed. Choose an assignment in the Operations Room or on the map.", 480, 270);
+    return;
+  }
+  const r = tac.region, p = tac.player;
+  const snow = r.weather === "Snow" || r.theater === "northmark";
+  ctx.fillStyle = snow ? "#aebfc9" : r.type === "agriculture" ? "#5c6b3c" : r.type === "rural" ? "#55603f" : "#6d6a5e";
+  ctx.fillRect(0, 0, 960, 540);
+  if (r.type === "port" || r.theater === "kestrel") { ctx.fillStyle = "#2e4a63"; ctx.fillRect(0, 0, 960, 74); ctx.fillStyle = "#9aa7ba"; ctx.font = "700 13px system-ui"; ctx.textAlign = "left"; ctx.fillText("▲ HARBOUR WATER — ferry route", 12, 22); }
+  if (r.type === "mountain") { ctx.fillStyle = "#8a8f96"; for (let i = 0; i < 6; i++) { const x = 60 + i * 160, y = 60 + (i % 2) * 380; ctx.beginPath(); ctx.moveTo(x, y - 34); ctx.lineTo(x + 42, y + 30); ctx.lineTo(x - 42, y + 30); ctx.fill(); } }
+  // roads
+  ctx.strokeStyle = "#3c3a33"; ctx.lineWidth = 16;
+  ctx.beginPath(); ctx.moveTo(0, 470); ctx.lineTo(960, 470); ctx.moveTo(70, 0); ctx.lineTo(70, 540); ctx.moveTo(0, 240); ctx.lineTo(960, 260); ctx.stroke();
+  ctx.strokeStyle = "#8f8a7a"; ctx.lineWidth = 2; ctx.setLineDash([14, 12]);
+  ctx.beginPath(); ctx.moveTo(0, 470); ctx.lineTo(960, 470); ctx.moveTo(70, 0); ctx.lineTo(70, 540); ctx.stroke(); ctx.setLineDash([]);
+  // buildings
+  for (const b of tac.buildings) {
+    ctx.fillStyle = b.dmg ? "#4a4238" : "#7d7666"; ctx.fillRect(b.x, b.y, b.w, b.h);
+    ctx.strokeStyle = "#2c2c28"; ctx.lineWidth = 2; ctx.strokeRect(b.x, b.y, b.w, b.h);
+    ctx.fillStyle = b.dmg ? "#e07a5f" : "#a9a28f"; ctx.fillRect(b.x + 5, b.y + 5, Math.min(16, b.w - 10), 7);
+    if (b.dmg) { ctx.fillStyle = "#e07a5f"; ctx.font = "700 11px system-ui"; ctx.textAlign = "center"; ctx.fillText("damaged", b.x + b.w / 2, b.y + b.h + 13); }
+  }
+  // HQ
+  ctx.fillStyle = "#7fb069"; ctx.beginPath(); ctx.arc(56, 486, 26, 0, 6.29); ctx.fill();
+  ctx.fillStyle = "#0d1117"; ctx.font = "800 15px system-ui"; ctx.textAlign = "center"; ctx.fillText("HQ", 56, 491);
+  ctx.font = "600 11px system-ui"; ctx.fillStyle = "#e8edf4"; ctx.fillText("rest", 56, 530);
+  // truck
+  ctx.save(); ctx.translate(tac.truck.x, tac.truck.y); ctx.rotate(tac.truck.angle);
+  ctx.fillStyle = PAINTS[state.player.cosmetics.paint] || "#5b6636"; ctx.fillRect(-22, -11, 44, 22);
+  ctx.fillStyle = "#23262a"; ctx.fillRect(-22, -11, 20, 22);
+  ctx.restore();
+  ctx.fillStyle = "#e8edf4"; ctx.font = "700 11px system-ui"; ctx.fillText("TRUCK " + (p.inTruck ? "(you)" : "F"), tac.truck.x, tac.truck.y - 18);
+  // civilians
+  for (const c of tac.civs) {
+    ctx.fillStyle = "#d7c9a8"; ctx.beginPath(); ctx.arc(c.x, c.y, 6, 0, 6.29); ctx.fill();
+    ctx.fillStyle = "#5a4a3a"; ctx.beginPath(); ctx.arc(c.x, c.y, 2.6, 0, 6.29); ctx.fill();
+  }
+  // points
+  for (const q of tac.points) {
+    ctx.strokeStyle = q.done ? "#7fb069" : "#d7a441"; ctx.lineWidth = 3;
+    ctx.beginPath(); ctx.arc(q.x, q.y, 27, 0, 6.29); ctx.stroke();
+    ctx.fillStyle = q.done ? "#7fb069" : "#d7a441"; ctx.font = "800 22px system-ui"; ctx.textAlign = "center";
+    ctx.fillText(q.done ? "✓" : (TASK_GLYPH[tac.assignment.type] || "◆"), q.x, q.y + 7);
+    if (!q.done && q.progress > 0) {
+      ctx.fillStyle = "#0d1117cc"; ctx.fillRect(q.x - 30, q.y - 44, 60, 10);
+      ctx.fillStyle = "#d7a441"; ctx.fillRect(q.x - 30, q.y - 44, 60 * q.progress, 10);
+    }
+  }
+  // patrols (opposing — diamonds)
+  for (const pa of tac.patrols) {
+    ctx.fillStyle = "#e07a5f"; ctx.beginPath();
+    ctx.moveTo(pa.x, pa.y - 13); ctx.lineTo(pa.x + 13, pa.y); ctx.lineTo(pa.x, pa.y + 13); ctx.lineTo(pa.x - 13, pa.y); ctx.fill();
+    ctx.fillStyle = "#111"; ctx.font = "800 11px system-ui"; ctx.fillText("◆", pa.x, pa.y + 4);
+  }
+  // squad mates
+  for (const m of tac.mates) {
+    ctx.fillStyle = "#5bc0de"; ctx.beginPath(); ctx.arc(m.x, m.y, 10, 0, 6.29); ctx.fill();
+    ctx.fillStyle = "#0d1117"; ctx.font = "800 10px system-ui"; ctx.fillText(m.name.split(" ").pop()[0], m.x, m.y + 3.5);
+  }
+  // player
+  ctx.fillStyle = state.player.cosmetics.accent || "#d7a441";
+  ctx.beginPath(); ctx.arc(p.x, p.y, 13, 0, 6.29); ctx.fill();
+  ctx.strokeStyle = "#fff"; ctx.lineWidth = 2.5; ctx.stroke();
+  ctx.fillStyle = "#0d1117"; ctx.font = "800 11px system-ui"; ctx.fillText(state.player.callsign.slice(0, 2).toUpperCase(), p.x, p.y + 4);
+  // weather particles
+  if (!settings.reduceMotion && ["Rain", "Snow", "Storm"].includes(r.weather)) {
+    ctx.strokeStyle = r.weather === "Snow" ? "#ffffffcc" : "#9fd4e8aa"; ctx.lineWidth = 1.6; ctx.beginPath();
+    for (const pt of tac.particles) {
+      if (r.weather === "Snow") { pt.y += pt.s * 0.9; pt.x += Math.sin(tac.time + pt.y * 0.02) * 0.4; }
+      else { pt.y += pt.s * 6; pt.x -= pt.s * 2; }
+      if (pt.y > 545) { pt.y = -5; pt.x = Math.random() * 960; }
+      ctx.moveTo(pt.x, pt.y); ctx.lineTo(pt.x + (r.weather === "Snow" ? 0 : -4), pt.y + (r.weather === "Snow" ? 4 : 11));
+    }
+    ctx.stroke();
+  }
+  if (r.weather === "Fog") { ctx.fillStyle = "rgba(190,200,210,0.28)"; ctx.fillRect(0, 0, 960, 540); }
+  // day / night tint from the persistent clock
+  const hour = (state.simMinutes % 1440) / 60;
+  let dark = 0;
+  if (hour < 5.5 || hour >= 20) dark = 0.42; else if (hour < 7.5) dark = 0.18; else if (hour >= 18) dark = 0.22;
+  if (r.weather === "Storm") dark += 0.12;
+  if (dark > 0) { ctx.fillStyle = `rgba(8,12,30,${dark})`; ctx.fillRect(0, 0, 960, 540); }
+  // HUD: region conditions
+  ctx.fillStyle = "rgba(13,17,23,0.78)"; ctx.fillRect(10, 10, 430, 44);
+  ctx.fillStyle = "#e8edf4"; ctx.font = "700 15px system-ui"; ctx.textAlign = "left";
+  ctx.fillText(`${r.name} · ${r.weather} · ${formatClock(state)}`, 20, 30);
+  ctx.font = "600 12px system-ui"; ctx.fillStyle = "#9aa7ba";
+  ctx.fillText(`${controlLabel(r)} · stability ${Math.round(r.stability)} · squad: ${squadMode}`, 20, 48);
+}
+
+let lastT = performance.now();
+function frame(now) {
+  const dt = Math.min(0.05, (now - lastT) / 1000); lastT = now;
+  if (tac) { tac.time += dt; updateTactical(dt); }
+  if (currentView === "tactical") drawTactical();
+  requestAnimationFrame(frame);
+}
+
+// tactical input
+window.addEventListener("keydown", (e) => {
+  const tag = (e.target.tagName || "").toLowerCase();
+  if (tag === "input" || tag === "select" || tag === "textarea") return;
+  const k = e.key.toLowerCase();
+  if (["arrowup", "arrowdown", "arrowleft", "arrowright", " "].includes(k) && currentView === "tactical") e.preventDefault();
+  keys.add(k);
+  if (k === "f" && tac && !e.repeat) toggleTruck();
+});
+window.addEventListener("keyup", (e) => keys.delete(e.key.toLowerCase()));
+function toggleTruck() {
+  if (!tac) return;
+  const p = tac.player;
+  if (p.inTruck) { p.inTruck = false; tacStatus("On foot."); tone(500, 0.06); return; }
+  if (Math.hypot(tac.truck.x - p.x, tac.truck.y - p.y) < 64) {
+    p.inTruck = true; p.x = tac.truck.x; p.y = tac.truck.y;
+    tacStatus("Driving the transport — much faster between points."); tone(300, 0.08);
+    radio("squad", "Truck rolling. Supplies move faster than boots.");
+  } else tacStatus("Get closer to the truck to board (F).");
+}
+$("#btn-truck").addEventListener("click", toggleTruck);
+const workBtn = $("#btn-work");
+workBtn.addEventListener("pointerdown", (e) => { e.preventDefault(); workHold = true; tone(700, 0.05); });
+["pointerup", "pointerleave", "pointercancel"].forEach((ev) => workBtn.addEventListener(ev, () => (workHold = false)));
+// joystick
+const joy = $("#joystick"), nub = joy.querySelector(".joy-nub");
+let joyActive = false;
+function joyMove(e) {
+  const rect = joy.getBoundingClientRect();
+  let dx = e.clientX - (rect.left + rect.width / 2), dy = e.clientY - (rect.top + rect.height / 2);
+  const max = rect.width / 2 - 8, len = Math.hypot(dx, dy);
+  if (len > max) { dx = dx / len * max; dy = dy / len * max; }
+  nub.style.transform = `translate(${dx}px,${dy}px)`;
+  joyVec = { x: dx / max, y: dy / max };
+}
+joy.addEventListener("pointerdown", (e) => { joyActive = true; joy.setPointerCapture(e.pointerId); joyMove(e); });
+joy.addEventListener("pointermove", (e) => { if (joyActive) joyMove(e); });
+["pointerup", "pointercancel"].forEach((ev) => joy.addEventListener(ev, () => { joyActive = false; joyVec = { x: 0, y: 0 }; nub.style.transform = ""; }));
+canvas.addEventListener("keydown", (e) => { if (["arrowup", "arrowdown", "arrowleft", "arrowright"].includes(e.key.toLowerCase())) e.preventDefault(); });
+
+$("#squad-mode").addEventListener("click", () => {
+  if (!tac) return;
+  squadMode = squadMode === "follow" ? "hold" : squadMode === "hold" ? "assist" : "follow";
+  if (squadMode === "hold") tac.holdPos = { x: tac.player.x, y: tac.player.y };
+  $("#squad-mode").textContent = `Squad order: ${squadMode[0].toUpperCase()}${squadMode.slice(1)}`;
+  radio("squad", squadMode === "hold" ? "Squad holding position." : squadMode === "assist" ? "Squad assisting at the work point and screening patrols." : "Squad following.");
+});
+$("#btn-rest").addEventListener("click", () => {
+  state.player.fatigue = clamp(state.player.fatigue - 45);
+  if (tac) { tac.player.x = 70; tac.player.y = 455; tac.player.inTruck = false; }
+  save(); updateTacHud();
+  radio("squad", "Rest at HQ. Fatigue eases; the world does not wait, but it also does not pile up unfairly.");
+  tacStatus("Rested at HQ. Fatigue down.");
+});
+$("#btn-return").addEventListener("click", () => {
+  if (tac && pointsDone() > 0 && !tac.done) completeTactical(true);
+  else { showView("ops"); radio("squad", `${state.player.callsign} back in the Operations Room. Progress is saved.`); }
+});
+
+// ---------------- simulation loop ----------------
+let tickAccMs = 0, lastTickWall = Date.now();
+setInterval(() => {
+  const now = Date.now();
+  let ticked = false;
+  if (settings.speed > 0 && !state.outcome) {
+    tickAccMs += now - lastTickWall;
+    const stepMs = SEC_PER_SIM_HOUR * 1000 / settings.speed;
+    while (tickAccMs >= stepMs) {
+      ticked = true;
+      tickAccMs -= stepMs;
+      const before = state.outcome;
+      const evs = tickHour(state);
+      // surface at most a couple of world events to the radio net
+      evs.slice(0, 2).forEach((t) => radio("region", t));
+      if (!before && state.outcome) {
+        save(); renderAll();
+        showModal(`${esc(state.outcome)} — debrief`, `<p>${esc(state.chronicle[0]?.text || "")}</p>
+          <p>What changed is preserved: regions keep their services, damage and history, and the Chronicle keeps the record.
+             The world now continues in the <b>Recovery Phase</b> — reconstruction, reopening clinics and schools, people coming home —
+             or begin the next seven-day operation on the same map. Archived operations are never erased.</p>`,
+          "Begin next operation", () => startNextOperation());
+        radio("command", `Operation concluded: ${state.outcome} (${state.outcomeScore}/100). Recovery phase begins.`);
+        tone(440, 0.2);
+      }
+    }
+    if (tickAccMs > 0) { /* keep partial progress toward next hour */ }
+  }
+  lastTickWall = now;
+  if (settings.speed > 0) {
+    renderHeader();
+    // Rebuild panels only when the world actually ticked, so clicks/focus
+    // on the map are never stolen between sim-hours.
+    if (ticked && !state.outcome) { renderOps(); renderInspector(); renderChronicle(); if (currentView === "map") renderMap(); }
+  }
+}, 700);
+
+function startNextOperation() {
+  tac = null; squadMode = "follow";
+  state = beginNextOperation(state);
+  selectedRegionId = state.player.lastRegionId || "vess";
+  awayEvents = []; awayHours = 0;
+  save(); renderAll(); showView("ops");
+  radio("command", "New seven-day operation begins on the same persistent map. Previous chronicle archived, not erased.");
+}
+
+setInterval(save, 15000);
+
+// ---------------- header / misc controls ----------------
+$$(".speed-btn").forEach((b) => b.addEventListener("click", () => {
+  settings.speed = +b.dataset.speed; saveSettings(); applySettings();
+  radio("command", settings.speed === 0 ? "World clock paused (your local pause — the campaign record is untouched)." : `World clock at ${settings.speed}×.`);
+}));
+$("#btn-briefing").addEventListener("click", () => showModal("Operation Lantern Bridge — briefing", briefingHTML(), state.assignments[0] ? "Deploy to recommended assignment" : null, () => state.assignments[0] && deployAssignment(state.assignments[0].id)));
+$("#btn-continue").addEventListener("click", () => {
+  if (tac) showView("tactical");
+  else if (state.assignments[0]) deployAssignment(state.assignments[0].id);
+  else showView("map");
+});
+$("#btn-newop").addEventListener("click", startNextOperation);
+$("#save-callsign").addEventListener("click", () => {
+  const v = $("#callsign").value.trim();
+  if (v) { state.player.callsign = v; save(); renderHeader(); radio("squad", `Callsign updated: ${v}.`); }
+});
+$("#btn-save-now").addEventListener("click", () => { save(); tacStatus("Saved."); radio("squad", "Campaign saved."); });
+$("#chronicle-tasksonly").addEventListener("change", renderChronicle);
+$("#export-chronicle").addEventListener("click", () => {
+  const txt = [`WORLD WAR 4: THE WAR — War Chronicle`, `Exported ${new Date().toISOString()} · ${formatClock(state)}`, ""].concat(
+    [...state.chronicle].reverse().map((c) => `[${fmtT(c.t)} · ${c.kind} · ${c.confidence}%] ${c.text}`)).join("\n");
+  download("ww4-war-chronicle.txt", txt, "text/plain");
+});
+$("#btn-export-save").addEventListener("click", () => download("ww4-save.json", JSON.stringify(state, null, 2), "application/json"));
+$("#btn-reset").addEventListener("click", () => {
+  if (!confirm("Reset the campaign? The current persistent world will be replaced by a new seven-day operation. This cannot be undone.")) return;
+  localStorage.removeItem(SAVE_KEY);
+  tac = null; state = createCampaign(); selectedRegionId = "vess";
+  save(); renderAll(); showView("ops");
+  showModal("New operation", briefingHTML());
+});
+function download(name, content, type) {
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob([content], { type }));
+  a.download = name; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+}
+
+// settings wiring
+$("#set-text").addEventListener("change", (e) => { settings.text = e.target.value; saveSettings(); applySettings(); });
+$("#set-contrast").addEventListener("change", (e) => { settings.contrast = e.target.checked; saveSettings(); applySettings(); });
+$("#set-motion").addEventListener("change", (e) => { settings.reduceMotion = e.target.checked; saveSettings(); applySettings(); });
+$("#set-shake").addEventListener("change", (e) => { settings.shake = e.target.checked; saveSettings(); });
+$("#set-audio").addEventListener("change", (e) => { settings.audio = e.target.checked; saveSettings(); applySettings(); if (settings.audio) tone(660, 0.1); });
+$("#set-subtitles").addEventListener("change", (e) => { settings.subtitles = e.target.checked; saveSettings(); renderRadio(); });
+$("#ch-squad").addEventListener("change", (e) => { settings.chSquad = e.target.checked; saveSettings(); });
+$("#ch-region").addEventListener("change", (e) => { settings.chRegion = e.target.checked; saveSettings(); });
+$("#ch-command").addEventListener("change", (e) => { settings.chCommand = e.target.checked; saveSettings(); });
+
+// ---------------- boot ----------------
+applySettings();
+$("#callsign").value = state.player.callsign;
+renderAll(); drawTactical(); renderRadio();
+requestAnimationFrame((t) => { lastT = t; frame(t); });
+radio("command", `${OP_NAME} — ${phaseName(state)}. ${state.assignments.length} assignments available.`);
+
+if (state.outcome) {
+  $("#btn-newop").classList.remove("hidden");
+  showModal(`Welcome back — ${esc(state.outcome)}`, `<p>The operation concluded while the world kept its record. You are in the <b>Recovery Phase</b>:
+    keep rebuilding, or begin the next operation on the same map.</p>${briefingHTML()}`,
+    "Begin next operation", startNextOperation);
+} else if (awayHours >= 1 && awayEvents.length) {
+  const items = awayEvents.slice(-8).map((t) => `<li>${esc(t)}</li>`).join("");
+  showModal(`While you were away — ${awayHours} sim-hour(s) passed`, `
+    <p>The world kept moving without you: weather shifted, supplies were spent and shared along routes, formations acted, and the frontline drifted gradually.</p>
+    <ul>${items}</ul>
+    <p>Your repairs, squad and service record are exactly as you left them. Nothing here required you to stay online.</p>`,
+    state.assignments[0] ? "Deploy to recommended assignment" : null,
+    () => state.assignments[0] && deployAssignment(state.assignments[0].id));
+} else if (freshInstall) {
+  showModal("Welcome to Operation Lantern Bridge", briefingHTML(),
+    "Deploy to your first assignment", () => state.assignments[0] && deployAssignment(state.assignments[0].id));
+}
+save();

@@ -1,0 +1,73 @@
+# From the 90-page prompt to this build
+
+Source: [`World_War_4_The_War_90_Page_Essay_Prompt.md`](../World_War_4_The_War_90_Page_Essay_Prompt.md)
+
+This repository contains a **playable persistent-world prototype** of *WORLD WAR 4: THE WAR*, built directly from
+that prompt, plus the production design decisions needed to take it to a full AAA build. The table below is honest
+about the split: a browser prototype cannot be a photorealistic shipped MMO, so each prompt page is marked
+
+- **▶ Playable now** — implemented and working in this repo, or
+- **◆ Production** — designed for the AAA build (architecture/schema/roadmap included here), not faked in the prototype.
+
+## The world and the operation (pages 1–12)
+
+| Pages | Prompt requirement | Status |
+|---|---|---|
+| 1–3 | A persistent world, not a match lobby; state survives sessions (control, infra, population, supplies, stability, damage) | ▶ 12 regions carry full state; saved on-device, restored on return, advances while away (capped catch-up + “while you were away” briefing) |
+| 4–5 | Huge fictional map, several theaters, real geography/scale | ▶ 4 theaters (Northmark, Solmere, Kestrel Isles, Highpass), 17 routes (road/rail/river/sea); travel abstracted strategically, represented locally |
+| 6 | Frontline as a living system; gradual, caused change; stale/uncertain info | ▶ Control drifts ≤0.55/hr from services/supplies/morale/opposition; map shows report age + forecast confidence |
+| 7–8 | Seven-day operation structure; real/sim/player time | ▶ 5 phases over 7 sim-days; prototype compresses time (1 sim-hour ≈ 12s at 1×, 4× available) and says so on screen |
+| 9–10 | Player's place; credible chain of command | ▶ 7-choice responsibility system, timestamped orders in the Chronicle, AI command/support keeps the line moving |
+| 11–12 | Operational map + tactical view as distinct layers | ▶ Interactive SVG operational map (shape+pattern, not colour alone) → 2D tactical ground per region |
+
+## People, roles and play (pages 13–30, 44–48, 72–76)
+
+| Pages | Prompt requirement | Status |
+|---|---|---|
+| 13–15 | Weighty infantry feel, squad play, large AI formations | ▶ Acceleration/friction movement, fatigue, persistent 3-person AI squad with Follow/Hold/Assist orders; strategic AI formations apply small, explained pressure |
+| 16 | Believable opposing faction, no caricature | ▶ Fictional “opposition” pressure per region; tactical patrols are diamonds that pause work — challenging without impossible knowledge or graphic combat |
+| 17–18 | Vehicles; air/maritime scope discipline | ▶ Drivable transport truck (F) with per-paint-scheme colour; sea routes feed the Kestrel Isles. ◆ Aircraft/boats as player vehicles only if scope allows |
+| 19–21 | Logistics is gameplay; supply networks; infrastructure & reconstruction | ▶ Core loop: 5 supply + 5 service categories per region, shortages logged, neighbour sharing along working routes, visible repairs that persist |
+| 22–23 | Persistent weather; day/night cycle | ▶ Per-theater weather fronts (snow/heat/fog/storm…), imperfect forecasts, particles/fog in tactical view, day/night tint from the shared clock |
+| 24 | Destruction that changes the map | ▶ Damaged buildings/services persist until repaired; bounded for navigation fairness |
+| 25–27 | Animation & character presence; injury/fatigue; morale/cohesion | ▶ Fatigue system with rest/medical relief (never hour-long lockouts); unit morale/cohesion modelled and shown. ◆ Motion-matching AAA animation is a production-engine item |
+| 28–30 | Civilians, cities, rural regions as real places | ▶ Named places with distinct purposes; civilian routines (home↔work), displaced-population % that responds to stability; reopening-need drives civilian-support tasks |
+
+## Presentation (pages 31–39, 77–79)
+
+| Pages | Prompt requirement | Status |
+|---|---|---|
+| 31–32 | Sound of a living war; emotional pacing of music | ▶ Radio net with channel filters + optional clicks/tones; no constant loudness. ◆ Full adaptive score/spatial audio is production |
+| 33–35 | Visual identity, readability over photorealism, cinematic camera | ▶ Restrained ops-room art direction, original UI, generated key art (`assets/cover.jpg`); readable tactical layering. ◆ Photoreal engine rendering is production |
+| 36–38 | Interface as a professional tool; operations room; briefings | ▶ Every button works; ops room is the hub (map, chronicle, squad, record, settings); briefings explain knowns, unknowns and why objectives changed |
+| 39 | Objectives that evolve | ▶ Global objectives recomputed from world state every tick; changes explained in the Chronicle |
+| 77–79 | Living radio; localization; fictional military identity | ▶ Radio log with text alternatives; all factions/places/uniforms invented; string-driven UI ready to localize. ◆ Voice/localized builds are production |
+
+## Persistence, multiplayer and fairness (pages 40–43, 60–65, 69–71)
+
+| Pages | Prompt requirement | Status |
+|---|---|---|
+| 40–42 | Multiplayer at scale; persistent servers; joining mid-operation | ◆ Production: regional servers + shared campaign backend. Prototype: single-player persistent world with AI formations standing in for other participants, catch-up briefing for late joiners |
+| 43 | Leaving and returning fairly | ▶ Save/restore, away catch-up capped at 72 sim-hours, squad/role duties never strand the player |
+| 60–62 | Server-authoritative architecture; performance budgets; network fairness/anti-cheat | ◆ `supabase/schema.sql` + notes: server-owned state, idempotency keys, RLS, admin audit log. Prototype mirrors the same state shape locally and validates task effects server-side-by-construction (all rules in `src/sim.js`) |
+| 63–64 | Accessibility; mobile/cross-platform | ▶ Remappable-feel controls (keys + touch joystick + hold-to-work), text-size/contrast/reduced-motion/shake/subtitle/channel settings, colour-independent markers, responsive layout |
+| 65 | QA for a persistent world | ▶ `npm test` smoke suite for the sim core; ◆ long-duration soak/restart/recovery testing is the production QA plan (listed in the roadmap below) |
+| 69–71 | Community, monetization trust, security/privacy/moderation | ▶ No pay-to-win anywhere in the design (cosmetics only, page 45); reporting-ready schema (admin audit, action log). ◆ Live moderation tooling is production |
+
+## Campaign shape (pages 49–58, 80–82, 86–90)
+
+| Pages | Prompt requirement | Status |
+|---|---|---|
+| 49–50 | Dynamic events & news; the War Chronicle | ▶ Threshold-driven news with confidence %, permanent chronicle, exportable (.txt) |
+| 51–53 | Victory/defeat without a reset scoreboard; multiple outcomes | ▶ Outcome = hopeful settlement / fragile settlement / prolonged crisis from world condition; archived, never erased |
+| 54–55 | Narrative across days; mature tone | ▶ Named officers with state-reactive dialogue, recorded briefings, no forced live attendance, no cartoon villains |
+| 56–58 | Mission variety; environmental storytelling; set pieces | ▶ 7 task types across cities/ports/farms/mountains/islands; damaged/repaired places tell the story. ◆ authored set-pieces are production content |
+| 80–82 | Moral weight; recovery phase; post-campaign continuity | ▶ Trade-offs recorded as trust/services/stability (no morality meter); after Day 7 the world continues in Recovery, or a new operation starts on the same map with the archive intact |
+| 86–90 | Balancing long ops; anti-burnout; measuring success; character & level standards | ▶ Short useful sessions, quiet/support tasks, no attendance penalties; service record counts deliveries/repairs/medical/recon/teamwork — prominently, not eliminations |
+
+## Production roadmap (pages 83–85 implemented as process)
+
+1. **Vertical slice (next):** one theater (Northmark) in a 3D engine — movement, squad AI, one full 7-day operation, day/night + weather, truck driving, persistent save via the schema in `supabase/schema.sql`. Prove leave/return continuity before adding theaters.
+2. **First public test:** controlled population against the persistent backend; measure reconnection, pacing and comprehension — not raw counts (page 85).
+3. **Scale-out:** remaining theaters, maritime/air systems only where they serve the simulation, localization, anti-cheat/privacy review, long-duration QA (page 65).
+4. **Live ops:** coherent expansions on the same map and chronicle (page 68); new players always get a late-join briefing, never a homework assignment.
