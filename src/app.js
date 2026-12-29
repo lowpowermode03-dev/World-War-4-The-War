@@ -1003,9 +1003,9 @@ function updateTactical(dt) {
         * (tac.station === "driver" ? 1.08 : 1) * (vehKind === "heli" && r.weather === "Storm" ? 0.8 : 1);
       if (vehKind === "tank") {
         // Tracked hulls use differential-track dynamics; preserve the existing tactical state shape.
-        veh._trackedSim ||= createTrackedVehicle({ x: veh.x, z: veh.y, heading: veh.angle || 0, speed: Math.hypot(veh.vx || 0, veh.vy || 0), surface: surf.road ? "road" : surf.mud > 0.62 ? "mud" : surf.mud > 0.25 ? "field" : "road", health: veh.health ?? 100 });
+        veh._trackedSim ||= createTrackedVehicle({ x: veh.x, z: veh.y, heading: Math.PI / 2 - (veh.angle || 0), speed: Math.hypot(veh.vx || 0, veh.vy || 0), surface: surf.road ? "road" : surf.mud > 0.62 ? "mud" : surf.mud > 0.25 ? "field" : "road", health: veh.health ?? 100 });
         veh._trackedSim.surface = surf.road ? "road" : surf.mud > 0.62 ? "mud" : surf.mud > 0.25 ? "field" : "road";
-        stepTrackedVehicle(veh._trackedSim, { throttle: -iy, steering: ix }, dt, { maxSpeed: baseSpeed / 18 });
+        stepTrackedVehicle(veh._trackedSim, { throttle: -iy, steering: ix }, dt, { maxSpeed: baseSpeed });
         veh.x = veh._trackedSim.x; veh.y = veh._trackedSim.z; veh.angle = Math.atan2(Math.cos(veh._trackedSim.heading), Math.sin(veh._trackedSim.heading));
         veh.vx = Math.sin(veh._trackedSim.heading) * veh._trackedSim.speed;
         veh.vy = Math.cos(veh._trackedSim.heading) * veh._trackedSim.speed;
