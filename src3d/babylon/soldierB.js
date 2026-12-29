@@ -234,9 +234,9 @@ export function buildSoldier(scene, spec, shared) {
     }
     if (gear.radio || gear.pack) {
       const a = new Vector3(0.09 * H, 0.12 * H, -0.04 * H), b = new Vector3(-0.13 * H, 0.185 * H, 0.03 * H);
-      const axis = b.subtract(a); const len = axis.length(); axis.normalizeInPlace();
-      const perp = Vector3.Cross(axis, Vector3.Up()).normalizeInPlace();
-      const perp2 = Vector3.Cross(axis, perp).normalizeInPlace();
+      const axis = b.subtract(a); const len = axis.length(); axis.normalize();
+      const perp = Vector3.Cross(axis, Vector3.Up()).normalize();
+      const perp2 = Vector3.Cross(axis, perp).normalize();
       const pts = [];
       for (let i = 0; i <= 44; i++) {
         const t = i / 44, ang = t * Math.PI * 2 * 12;
@@ -415,10 +415,10 @@ function quatFromTo(a, b) {
   const dot = Math.max(-1, Math.min(1, a.dot(b)));
   if (dot > 0.99999) return Quaternion.Identity();
   if (dot < -0.99999) {
-    const axis = Math.abs(a.y) < 0.9 ? Vector3.Cross(a, Vector3.Up()).normalizeInPlace() : Vector3.Cross(a, Vector3.Right()).normalizeInPlace();
+    const axis = Math.abs(a.y) < 0.9 ? Vector3.Cross(a, Vector3.Up()).normalize() : Vector3.Cross(a, Vector3.Right()).normalize();
     return Quaternion.RotationAxis(axis, Math.PI);
   }
-  const axis = Vector3.Cross(a, b).normalizeInPlace();
+  const axis = Vector3.Cross(a, b).normalize();
   return Quaternion.RotationAxis(axis, Math.acos(dot));
 }
 // Solve one arm onto a chest-local target with an elbow pole direction.
@@ -428,17 +428,17 @@ function solveArm(arm, shoulderPos, target, poleDir, L1, L2) {
   const maxD = (L1 + L2) * 0.995;
   if (d > maxD) { toT.scaleInPlace(maxD / d); d = maxD; }
   if (d < 0.02) d = 0.02;
-  const dir = toT.normalizeInPlace();
+  const dir = toT.normalize();
   const a = (L1 * L1 - L2 * L2 + d * d) / (2 * d);
   const h = Math.sqrt(Math.max(0, L1 * L1 - a * a));
   const pole = poleDir.subtract(dir.scale(poleDir.dot(dir)));
   if (pole.lengthSquared() < 1e-6) pole.copyFromFloats(0, -1, 0);
-  pole.normalizeInPlace();
+  pole.normalize();
   const elbowPos = shoulderPos.add(dir.scale(a)).add(pole.scale(h));
-  const upperDir = elbowPos.subtract(shoulderPos).normalizeInPlace();
+  const upperDir = elbowPos.subtract(shoulderPos).normalize();
   arm.shoulder.rotationQuaternion = quatFromTo(_down, upperDir);
   const tgt = shoulderPos.add(toT.clone());
-  const foreDir = tgt.subtract(elbowPos).normalizeInPlace();
+  const foreDir = tgt.subtract(elbowPos).normalize();
   const foreQ = quatFromTo(_down, foreDir);
   arm.elbow.rotationQuaternion = arm.shoulder.rotationQuaternion.clone().invert().multiply(foreQ);
 }
@@ -527,8 +527,8 @@ export function updateSoldier(rig, dt, m) {
   // grips in chest space
   rig.chest.computeWorldMatrix(true);
   const invChest = Matrix.Invert(rig.chest.getWorldMatrix());
-  const gripRc = rig.weapon.gripR.getAbsolutePosition().transformCoordinates(invChest);
-  const gripLc = rig.weapon.gripL.getAbsolutePosition().transformCoordinates(invChest);
+  const gripRc = Vector3.TransformCoordinates(rig.weapon.gripR.getAbsolutePosition(), invChest);
+  const gripLc = Vector3.TransformCoordinates(rig.weapon.gripL.getAbsolutePosition(), invChest);
 
   const poleR = new Vector3(-0.35, -1, -0.45), poleL = new Vector3(0.5, -1, -0.35);
   const swing = Math.sin(ph) * amp.armSwing;

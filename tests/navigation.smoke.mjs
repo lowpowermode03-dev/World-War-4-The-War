@@ -1,0 +1,24 @@
+import assert from "node:assert/strict";
+import { createNavigationGrid, findSquadPath, stepSquadmate } from "../src/squad-navigation.js";
+import { soundPosition, segmentOccluded } from "../src/spatial-audio.js";
+import { deadZone, readController } from "../src/controller.js";
+import { clipCamera } from "../src3d/camera-collision.js";
+
+const buildings = [{ x: 100, y: 0, w: 40, h: 180 }];
+const grid = createNavigationGrid(buildings);
+const start = { x: 50, y: 50 }, goal = { x: 200, y: 50 };
+const path = findSquadPath(grid, start, goal);
+assert.ok(path.some(p => p.y > 180), "path goes around obstacle");
+const mate = { ...start };
+for (let i = 0; i < 800; i++) stepSquadmate(mate, goal, grid, buildings, 0.016);
+assert.ok(Math.hypot(mate.x - goal.x, mate.y - goal.y) < 15);
+assert.ok(segmentOccluded(start, goal, buildings));
+assert.ok(soundPosition(start, goal, buildings).gain < soundPosition(start, goal).gain);
+assert.equal(deadZone(0.1), 0);
+const pad = { connected: true, mapping: "standard", axes: [0.8, 0, 0, 0], buttons: [{ pressed: true }] };
+const input = readController([pad]);
+assert.ok(input.x > 0 && input.work && input.pressed[0]);
+assert.equal(readController([pad], input.buttons).pressed[0], false);
+const camera = clipCamera({ x:0, y:1, z:0 }, { x:10, y:3, z:0 }, [{ min:{x:4,y:0,z:-1}, max:{x:6,y:5,z:1} }]);
+assert.ok(camera.x < 4 && camera.x > 3, "camera stops before an obstruction");
+console.log("navigation smoke tests: all passed");

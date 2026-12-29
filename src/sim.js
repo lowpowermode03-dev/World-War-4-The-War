@@ -4,6 +4,7 @@
 
 import { COUNTRIES_SEED } from "./countries.js";
 import { equipmentProfileFor } from "./equipment.js";
+import { ensureFieldNetwork, stepSupplyNetwork, stepFieldOperations } from "./field-network.js";
 
 export const clamp = (v, lo = 0, hi = 100) => Math.max(lo, Math.min(hi, v));
 export const avg = (arr) => (arr.length ? arr.reduce((a, b) => a + b, 0) / arr.length : 0);
@@ -98,6 +99,18 @@ export const ROUTES = [
   ["corin", "ostfeld", "road"], ["snowline", "ostfeld", "road"],
 ];
 
+// Fictional sector names are local campaign map labels for these country contexts.
+export const SECTOR_COUNTRIES = Object.freeze({
+  vess: "bangladesh", corin: "india", aldermere: "bangladesh", calder: "china",
+  ironford: "china", snowline: "china", sella: "israel", tern: "israel",
+  highpass: "iran", brine: "iran", ostfeld: "india", mirewood: "iran",
+});
+export const openingAssignment = () => ({
+  id: "opening-relief", regionId: "vess", type: "medical", field: "medical", urgency: 100,
+  title: "Emergency aid — Bangladesh relief sector", points: 3, preferredRoles: ["medical"],
+  desc: "India's fictional invasion has displaced families. Your squad is supporting emergency aid in the Vess sector.",
+});
+
 export const ROLES = {
   infantry: { name: "Frontline Support", icon: "◆", desc: "Holds routes, screens convoys and secures checkpoints.", tasks: ["secure", "recon"] },
   medical: { name: "Medical Support", icon: "✚", desc: "Runs aid points, treats the injured and tired, keeps people able to carry on.", tasks: ["medical", "civilian"] },
@@ -139,7 +152,7 @@ export function formatClock(state) {
 }
 export function phaseName(state) {
   if (state.outcome) return "Recovery Phase";
-  const d = Math.floor((state.simMinutes - START_MIN) / 1440) + 1;
+  const d = Math.floor((state.simMinutes - (state.operationStartMin ?? START_MIN)) / 1440) + 1;
   if (d <= 1) return "Phase 1 — Establish the situation";
   if (d <= 3) return "Phase 2 — Contested routes";
   if (d <= 5) return "Phase 3 — Logistical pressure";
@@ -808,9 +821,12 @@ export function createCampaign() {
   });
   ensureCareer(state);
   initWorld(state);
+  ensureFieldNetwork(state, ROUTES);
+  addEvent(state, "world", "FICTIONAL OPENING: India invades Bangladesh. Emergency aid is requested for displaced communities.", "vess", 84);
   addEvent(state, "order", `${OP_NAME} begins. Hold the supply picture together for seven days — then help people rebuild.`, null, 96);
   addEvent(state, "order", "Chain of command: Col. Venn (operations) → squad leads → you. Orders are timestamped in the Chronicle.", null, 96);
   refreshAssignments(state, true);
+  state.assignments.unshift(openingAssignment());
   return state;
 }
 
@@ -932,14 +948,6 @@ export function tickHour(state, quiet = false) {
     r.supplies.parts = clamp(r.supplies.parts - 0.2 + (r.infra.power - 50) * 0.004);
     r.supplies.mater = clamp(r.supplies.mater - 0.2 + r.stability * 0.003);
 
-    // Neighbours share along working routes (bounded, logged by exception).
-    for (const n of neighbours(state, r.id)) {
-      if (Math.abs(n.supplies.food - r.supplies.food) > 35 && r.infra.roads > 45 && n.infra.roads > 45) {
-        const flow = Math.sign(n.supplies.food - r.supplies.food) * 0.25;
-        r.supplies.food = clamp(r.supplies.food + flow); n.supplies.food = clamp(n.supplies.food - flow);
-      }
-    }
-
     // Slow self-repair needs parts + stability; damage events are rare and logged.
     if (r.supplies.parts > 30 && servicesAvg(r) < 78) {
       const k = weakest(r.infra)[0];
@@ -980,7 +988,17 @@ export function tickHour(state, quiet = false) {
     if (r.control > 45) state.flags[flag("lost")] = 0;
   }
 
+  stepSupplyNetwork(state, ROUTES);
+  for (const e of stepFieldOperations(state, ROUTES)) ev("formation", e.text, e.regionId, 86);
   if (state.world) tickWorld(state, events, quiet);
+  // Economic disruption feeds the regional support picture over time.
+  if (state.world) {
+    const countries = new Map(state.world.countries.map(c => [c.id, c]));
+    for (const r of state.regions) {
+      const c = countries.get(SECTOR_COUNTRIES[r.id]);
+      if (c) r.supplies.food = clamp(r.supplies.food - Math.max(0, 60 - c.economy) * 0.002);
+    }
+  }
   checkRecovery(state);
 
   // Fatigue recovers slowly with rest and good supply.
@@ -988,7 +1006,7 @@ export function tickHour(state, quiet = false) {
   for (const s of state.squad) s.cohesion = clamp(s.cohesion + (avg(state.regions.map((r) => r.morale)) - 50) * 0.01);
 
   if (state.tickCount % 6 === 0) refreshAssignments(state);
-  if (!state.outcome && state.simMinutes >= OP_END_MIN) finishOperation(state, events);
+  if (!state.outcome && state.simMinutes >= (state.operationStartMin ?? START_MIN) + OP_DAYS * 1440) finishOperation(state, events);
   state.updatedAt = Date.now();
   return events;
 }
@@ -1030,19 +1048,18 @@ export function finishOperation(state, events = []) {
 // Archive the finished operation and start a fresh seven-day one on the same
 // persistent world (used by the "Begin next operation" recovery action).
 export function beginNextOperation(state) {
-  state.archive.unshift({
+  const fresh = structuredClone(state);
+  fresh.archive.unshift({
     name: OP_NAME, endedAt: Date.now(), outcome: state.outcome, score: state.outcomeScore,
     tasks: state.player.stats.tasksCompleted,
     regionsHeld: state.regions.filter((r) => r.control >= 60).length,
     rank: RANKS[state.player.career?.rankIndex || 0],
   });
-  const keepArch = state.archive.slice(0, 5);
-  const fresh = createCampaign();
-  fresh.archive = keepArch;
-  fresh.player = state.player;
-  fresh.squad = state.squad;
-  fresh.chronicle = state.chronicle.slice(0, 60);
-  addEvent(fresh, "operation", `Previous operation archived: ${state.outcome ?? "—"} (${state.outcomeScore ?? "—"}/100). A new seven-day operation begins on the same map.`, null, 99);
+  fresh.archive = fresh.archive.slice(0, 5);
+  fresh.operationStartMin = fresh.simMinutes;
+  fresh.outcome = null; fresh.outcomeScore = null;
+  refreshAssignments(fresh, true);
+  addEvent(fresh, "operation", `Previous operation archived: ${state.outcome ?? "—"} (${state.outcomeScore ?? "—"}/100). A new seven-day operation begins in the continuing world.`, null, 99);
   return fresh;
 }
 

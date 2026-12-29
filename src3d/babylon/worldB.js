@@ -3,7 +3,7 @@
 // .build(tac, state, roadSegs), .sync(tac, state, dt), .setMode(), 
 // .setAuthoredMode(bool), .dispose(). Simulation state in → poses out;
 // engine choice is invisible above this line.
-import { EngineFactory } from "@babylonjs/core/Engines/engineFactory";
+import { Engine } from "@babylonjs/core/Engines/engine";
 import { Scene } from "@babylonjs/core/scene";
 import { FreeCamera } from "@babylonjs/core/Cameras/freeCamera";
 import { Vector3, Color3, Color4 } from "@babylonjs/core/Maths/index";
@@ -23,6 +23,7 @@ import { makeSoldierSpec, mulberry32 } from "../characters.js";
 import { ASSET_MANIFEST } from "../manifest.js";
 import { camoMaterial, vehicleCamoMaterial, metalMaterialB, rubberMaterialB, glassMaterialB, plainMaterial, facadeMaterialB, groundMaterialB, puffCanvas } from "./texturesB.js";
 import { DynamicTexture } from "@babylonjs/core/Materials/Textures/dynamicTexture";
+import { clipCamera } from "../camera-collision.js";
 
 const S = 0.055;
 const to3 = (x, y) => new Vector3((x - 480) * S, 0, (y - 270) * S);
@@ -156,7 +157,6 @@ export class World3D {
     this._initPromise = this._init(opts);
   }
   async _init(opts) {
-    const B = { EngineFactory };
     if (opts.engine) {
       this.engine = opts.engine;
     } else {
@@ -165,7 +165,8 @@ export class World3D {
       canvas.style.touchAction = "none";
       this.container.appendChild(canvas);
       this.canvas = canvas;
-      this.engine = await EngineFactory.CreateAsync(canvas, { antialias: true, stencil: true, adaptToDeviceRatio: true, powerPreference: "high-performance" });
+      if (!Engine.IsSupported) throw new Error("WebGL is unavailable");
+      this.engine = new Engine(canvas, true, { stencil: true, powerPreference: "high-performance" }, true);
     }
     this.scene = new Scene(this.engine);
     this.scene.clearColor = new Color4(0.78, 0.85, 0.92, 1);
@@ -279,14 +280,22 @@ export class World3D {
     this._built = ground;
     // trees (instanced)
     const trunkSrc = MeshBuilder.CreateCylinder(nm("trunkSrc"), { diameterTop: 0.16, diameterBottom: 0.26, height: 1.6, tessellation: 6 }, scene);
-    const folSrc = MeshBuilder.CreateCone(nm("folSrc"), { diameter: 2.3, height: 3.4, tessellation: 8 }, scene);
+    const folSrc = MeshBuilder.CreateCylinder(nm("folSrc"), { diameterTop: 0, diameterBottom: 2.3, height: 3.4, tessellation: 8 }, scene);
     trunkSrc.material = plainMaterial(scene, "#5a4632", 1);
     folSrc.material = plainMaterial(scene, r.weather === "Snow" ? "#9fb4a4" : "#44583a", 1);
     trunkSrc.isVisible = false; folSrc.isVisible = false;
     this._trees = [];
+    this._cameraObstacles = [];
     const rr = mulberry32(1234);
     for (let i = 0; i < 130; i++) {
       const x = (rr() - 0.5) * 50, z = (rr() - 0.5) * 28, s = 0.8 + rr() * 0.9, rot = rr() * 6.28;
+      const gx = x / S + 480, gy = z / S + 270;
+      if (tac.buildings.some(b => gx > b.x-22 && gx < b.x+b.w+22 && gy > b.y-22 && gy < b.y+b.h+22)) continue;
+      if (roadSegs.some(([ax, ay, bx, by]) => {
+        const dx = bx-ax, dy = by-ay, t = Math.max(0, Math.min(1, ((gx-ax)*dx+(gy-ay)*dy)/(dx*dx+dy*dy || 1)));
+        return Math.hypot(gx-ax-t*dx, gy-ay-t*dy) < 35;
+      })) continue;
+      this._cameraObstacles.push({ min: { x:x-1.15*s, y:0, z:z-1.15*s }, max: { x:x+1.15*s, y:4.9*s, z:z+1.15*s } });
       const tr = new InstancedMesh(nm("tr"), trunkSrc, scene);
       tr.position.set(x, 0.8 * s, z); tr.scaling.setAll(s); tr.rotation.y = rot;
       const fo = new InstancedMesh(nm("fo"), folSrc, scene);
@@ -301,6 +310,7 @@ export class World3D {
       const w3 = b.w * S + 0.8, d3 = b.h * S + 0.8, h3 = 4 + ((i * 37) % 5);
       const mesh = bx(scene, w3, h3, d3, facadeMaterialB(scene, i + 1, !!b.dmg), null);
       const p = to3(b.x + b.w / 2, b.y + b.h / 2);
+      this._cameraObstacles.push({ min: { x:p.x-w3/2, y:0, z:p.z-d3/2 }, max: { x:p.x+w3/2, y:h3, z:p.z+d3/2 } });
       mesh.position.set(p.x, h3 / 2, p.z);
       mesh.rotation.y = (Math.sin(i) * 0.06);
       mesh.receiveShadows = true;
@@ -324,14 +334,14 @@ export class World3D {
       x.strokeStyle = color; x.lineWidth = 14; x.beginPath(); x.arc(128, 128, 100, 0, 7); x.stroke();
       x.strokeStyle = "rgba(255,255,255,0.85)"; x.lineWidth = 5; x.beginPath(); x.arc(128, 128, 100, 0, 7); x.stroke();
       const t = new DynamicTexture(nm("ring"), { width: 256, height: 256 }, scene, false);
-      t.getContext().drawImage(c, 0, 0); t.update();
+      t.getContext().drawImage(c, 0, 0); t.hasAlpha = true; t.update();
       return t;
     };
     const ringTexA = ringTexOf("#ffd166"), ringTexG = ringTexOf("#7fb069");
     tac.points.forEach((pt) => {
       const grp = new TransformNode(nm("pt"), scene);
       const ringMat = plainMaterial(scene, "#ffd166", 0.6);
-      ringMat.alphaTexture = ringTexA; ringMat.diffuseColor = Color3.White(); ringMat.backFaceCulling = false;
+      ringMat.opacityTexture = ringTexA; ringMat.albedoColor = Color3.White(); ringMat.backFaceCulling = false;
       const ring = MeshBuilder.CreateDisc(nm("ring"), { radius: 1.85, tessellation: 36 }, scene);
       ring.material = ringMat; ring.parent = grp; ring.rotation.x = Math.PI / 2; ring.position.y = 0.3;
       const beamMat = plainMaterial(scene, "#ffd166", 0.4);
@@ -346,7 +356,7 @@ export class World3D {
     const hqPos = to3(56, 486); this.hq.position.copyFrom(hqPos);
     {
       const hqMat = plainMaterial(scene, "#7fb069", 0.6);
-      hqMat.alphaTexture = ringTexG; hqMat.diffuseColor = Color3.White(); hqMat.backFaceCulling = false;
+      hqMat.opacityTexture = ringTexG; hqMat.albedoColor = Color3.White(); hqMat.backFaceCulling = false;
       const hqRing = MeshBuilder.CreateDisc(nm("hqring"), { radius: 3.1, tessellation: 36 }, scene);
       hqRing.material = hqMat; hqRing.parent = this.hq; hqRing.rotation.x = Math.PI / 2; hqRing.position.y = 0.3;
       const crateMat = plainMaterial(scene, "#6d6248", 1);
@@ -383,7 +393,8 @@ export class World3D {
     // smoke sprites
     const puffTex = new DynamicTexture(nm("puff"), { width: 128, height: 128 }, scene, false);
     { const c = puffCanvas("rgba(70,66,60,0.55)", "rgba(70,66,60,0)"); puffTex.getContext().drawImage(c, 0, 0); puffTex.update(); }
-    this.smokeManager = new SpriteManager(nm("smokeMgr"), puffTex, 60, { path: "", width: 256, height: 256 }, scene);
+    this.smokeManager = new SpriteManager(nm("smokeMgr"), "", 60, { width: 128, height: 128 }, scene);
+    this.smokeManager.texture = puffTex;
     this.smokePool = [];
     for (let i = 0; i < 60; i++) {
       const sp = new Sprite(nm("smoke"), this.smokeManager);
@@ -443,13 +454,16 @@ export class World3D {
   _applyWeather(r) {
     const w = r.weather;
     const fogHex = { Clear: "#cfe0ee", Rain: "#8fa3b5", Storm: "#6d7f92", Snow: "#dfe6ea", Fog: "#c3ccd2", Heat: "#e6d3ae", Wind: "#b8c4c4" }[w] || "#cfe0ee";
-    this.scene.clearColor = Color3.FromHexString(fogHex).toColor4(1);
+    const hour = ((this.state?.simMinutes ?? 480) / 60) % 24;
+    const daylight = Math.max(0, Math.min(1, (Math.sin((hour - 6) * Math.PI / 12) + 0.15) / 0.8));
+    const sky = Color3.Lerp(Color3.FromHexString("#17243a"), Color3.FromHexString(fogHex), daylight);
+    this.scene.clearColor = sky.toColor4(1);
     this.scene.fogMode = 2; // FOGEXP2
     this.scene.fogDensity = { Clear: 0.004, Rain: 0.011, Storm: 0.017, Snow: 0.013, Fog: 0.042, Heat: 0.005, Wind: 0.008 }[w] || 0.006;
-    this.scene.fogColor = Color3.FromHexString(fogHex);
-    this.sun.intensity = { Clear: 2.4, Rain: 1.2, Storm: 0.75, Snow: 1.5, Fog: 0.9, Heat: 2.6, Wind: 1.9 }[w] || 2;
+    this.scene.fogColor = sky;
+    this.sun.intensity = ({ Clear: 2.4, Rain: 1.2, Storm: 0.75, Snow: 1.5, Fog: 0.9, Heat: 2.6, Wind: 1.9 }[w] || 2) * (0.08 + daylight * 0.92);
     this.sun.diffuse = Color3.FromHexString({ Clear: "#fff2d8", Rain: "#cdd9e2", Storm: "#aebdc9", Snow: "#eef2f4", Fog: "#dfe4e6", Heat: "#ffdfae", Wind: "#f2ead8" }[w] || "#fff2d8");
-    this.hemi.intensity = w === "Storm" ? 0.55 : 0.85;
+    this.hemi.intensity = (w === "Storm" ? 0.55 : 0.85) * (0.35 + daylight * 0.65);
     if (this.precip) {
       const wet = w === "Rain" || w === "Storm" || w === "Snow";
       this.precip.isVisible = wet;
@@ -745,7 +759,7 @@ export class World3D {
       const done = !!pt.done;
       const isOrderPt = !done && tac.commanderOrder?.pointId != null && tac.commanderOrder.pointId === pt.id;
       beamMat.alpha = done ? 0.04 : isOrderPt ? 0.3 + Math.sin(tac.time * 5) * 0.09 : 0.13 + Math.sin(tac.time * 3) * 0.04;
-      beamMat.diffuseColor = Color3.FromHexString(done ? "#7fb069" : isOrderPt ? "#6db3ff" : "#ffd166");
+      beamMat.albedoColor = Color3.FromHexString(done ? "#7fb069" : isOrderPt ? "#6db3ff" : "#ffd166");
       if (ringMat) ringMat.alpha = done ? 0.5 : 0.95;
       g.position.y = Math.sin(tac.time * 2 + pt.x) * 0.03;
     });
@@ -841,7 +855,8 @@ export class World3D {
     this._camPos.x += (cx - this._camPos.x) * k;
     this._camPos.y += (cy - this._camPos.y) * k;
     this._camPos.z += (cz - this._camPos.z) * k;
-    this.camera.position.copyFrom(this._camPos);
+    const safe = clipCamera(target, this._camPos, this._cameraObstacles || []);
+    this.camera.position.set(safe.x, safe.y, safe.z);
     this.camera.setTarget(target);
     this.sun.position.set(pp.x + 28, 42, pp.z + 16);
     this.sun.setTargetToMesh?.(undefined);

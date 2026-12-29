@@ -1,7 +1,7 @@
 import {
   createCampaign, beginNextOperation, tickHour, refreshAssignments, applyTask,
   regionById, globalObjectives, formatClock, phaseName, servicesAvg, suppliesAvg,
-  ROLES, TASK_TYPES, THEATERS, ROUTES, RANK_LADDER, rankFor, unlockedCosmetics, OP_NAME,
+  ROLES, TASK_TYPES, THEATERS, ROUTES, SECTOR_COUNTRIES, RANK_LADDER, rankFor, unlockedCosmetics, OP_NAME,
   initWorld, MAJORS, STANCES, SCENARIO_BEATS, postureName, globalPosture, involvedCount, countryById, applyDiplomacyAction, resolveIncident,
   ensureCareer, RANKS, SPECIALIZATIONS, MEDALS, promotionPreview, requestPromotion, applyTraining, setSpecialization, transferUnit,
   acceptAssignment, recordAction, commandAction, makeCommanderOrder, stepCommanderOrder, authorityFor, rankOf, checkRecovery, woundPlayer, refuseEvacuation, careerScore,
@@ -10,6 +10,13 @@ import { sampleMud, tractionAt, stepVehicle, stepPulse } from "./physics.js";
 import { createTrackedVehicle, stepTrackedVehicle, createHelicopter, stepHelicopter, createAircraft, stepAircraft, createCombinedArmsWorld, stepCombinedArmsWorld, assessCombinedArmsReadiness } from "./combined-arms.js";
 import { GpuParticles } from "./webgpu.js";
 import { WEAPONS, WEAPON_BY_ID, VEHICLE_BY_ID } from "./equipment.js";
+import { createNavigationGrid, openSquadPosition, stepSquadmate } from "./squad-navigation.js";
+import { fieldSummary } from "./field-network.js";
+import { advanceCampaignClock } from "./campaign-clock.js";
+import { FieldAudio } from "./spatial-audio.js";
+import { ensureFieldNetwork } from "./field-network.js";
+import { readController } from "./controller.js";
+import { captureTacticalSession, restoreTacticalSession } from "./tactical-save.js";
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 const clamp = (v, a = 0, b = 100) => Math.max(a, Math.min(b, v));
@@ -29,14 +36,13 @@ const fmtPop = (p) => p >= 1000 ? `${Math.round(p / 1000)}k` : `${p}`;
 const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 
 const SAVE_KEY = "ww4_save_v1", SET_KEY = "ww4_settings_v1";
-const SEC_PER_SIM_HOUR = 12; // prototype time compression: a 7-day operation fits a few sittings
-const AWAY_CAP_H = 72;
+const fieldAudio = new FieldAudio();
 
 // ---------------- settings ----------------
 let savedSettings = {};
 try { savedSettings = JSON.parse(localStorage.getItem(SET_KEY) || "{}"); } catch (e) { savedSettings = {}; }
 const settings = Object.assign(
-  { text: "m", contrast: false, reduceMotion: false, shake: true, audio: false, subtitles: true, speed: 1, chSquad: true, chRegion: true, chCommand: true, assetMode: "procedural", default3d: true },
+  { text: "m", contrast: false, reduceMotion: false, shake: true, audio: false, subtitles: true, speed: 1, chSquad: true, chRegion: true, chCommand: true, assetMode: "procedural", default3d: true, quality: "balanced" },
   savedSettings,
 );
 function saveSettings() { localStorage.setItem(SET_KEY, JSON.stringify(settings)); }
@@ -49,6 +55,7 @@ function applySettings() {
   $("#set-text").value = settings.text;
   const _as = $("#set-assets"); if (_as) _as.value = settings.assetMode || "procedural";
   const _d3 = $("#set-3d"); if (_d3) _d3.checked = settings.default3d !== false;
+  const quality = $("#set-quality"); if (quality) quality.value = settings.quality;
   $("#set-contrast").checked = settings.contrast;
   $("#set-motion").checked = settings.reduceMotion;
   $("#set-shake").checked = settings.shake;
@@ -68,21 +75,29 @@ try {
   const raw = localStorage.getItem(SAVE_KEY);
   if (raw) {
     state = JSON.parse(raw); initWorld(state);
-    const elapsedH = Math.min(AWAY_CAP_H, Math.floor((Date.now() - (state.lastSeenAt || Date.now())) / 1000 / SEC_PER_SIM_HOUR));
-    if (elapsedH >= 1 && !state.outcome) {
-      awayHours = elapsedH;
-      for (let i = 0; i < elapsedH; i++) awayEvents.push(...tickHour(state, true));
-      awayEvents = awayEvents.slice(-12);
-    }
+    const catchup = advanceCampaignClock(state, Date.now(), settings.speed, tickHour);
+    awayHours = catchup.hours;
+    awayEvents = catchup.events.slice(-12);
     state.player.stats.sessions = (state.player.stats.sessions || 1) + 1;
   }
 } catch (e) { state = null; }
 if (!state || state.version !== 1 || !Array.isArray(state.regions)) { state = createCampaign(); freshInstall = true; }
 if (state && !state.world) initWorld(state);
+ensureFieldNetwork(state, ROUTES);
 if (state) { ensureCareer(state); checkRecovery(state); }
 state.lastSeenAt = Date.now();
 
+let pendingClockEvents = [], pendingConclusion = false;
+function syncClock() {
+  const previous = state.outcome;
+  const result = advanceCampaignClock(state, Date.now(), settings.speed, tickHour);
+  if (result.hours) pendingClockEvents.push(...result.events);
+  if (!previous && state.outcome) pendingConclusion = true;
+  return result.hours;
+}
 function save() {
+  syncClock();
+  state.tacticalSession = captureTacticalSession(tac, squadMode);
   state.updatedAt = Date.now(); state.lastSeenAt = Date.now();
   try { localStorage.setItem(SAVE_KEY, JSON.stringify(state)); $("#foot-save").firstChild.textContent = `Saved locally · `; } catch (e) { /* storage full/blocked: keep playing */ }
 }
@@ -168,7 +183,7 @@ function briefingHTML() {
   const held = rs.filter((r) => r.control >= 60).length;
   const worst = [...rs].sort((a, b) => servicesAvg(a) - servicesAvg(b))[0];
   return `<p><b>${esc(state.player.callsign)}</b> — you are one participant in a seven-day fictional war. The world
-    runs on the server clock whether you are online or not; people here act, weather moves, supplies are spent.</p>
+    continues on the local campaign clock whether you are online or not. Weather moves and supplies are spent.</p>
     <p><b>Opening scenario (fully fictional):</b> on Day 1 an Indian invasion of Bangladesh opens the campaign. Dhaka appeals urgently to China for military, economic and diplomatic support; India deepens intelligence, technology and diplomatic backing with Israel; Iran enters and builds its own partnerships. Every other country then chooses — join a bloc, mediate, sanction, evacuate, or stay neutral — and can change its mind. Nuclear-armed states are simulated only at the strategic-deterrence level: watch alert postures, resolve near-launch incidents fast, and pull the crisis down. Leadership names are fictional stand-ins.</p>
     <ul>
       <li><b>Global Crisis tab:</b> 197 represented countries, major-faction cards, alert posture, the incident panel and country-by-country diplomacy (mediate / aid / statement).</li>
@@ -177,7 +192,7 @@ function briefingHTML() {
       <li><b>Now:</b> ${held} of ${rs.length} regions firmly held · weakest services in <b>${esc(worst.name)}</b> (${Math.round(servicesAvg(worst))}/100) · ${esc(phaseName(state))}.</li>
       <li><b>Leaving is safe:</b> close the tab. Come back and the Chronicle will tell you what changed while you were away.</li>
     </ul>
-    <p class="hint">Prototype time runs faster than the seven real days in the design: 1 sim-hour ≈ ${SEC_PER_SIM_HOUR}s at 1× (4× is available). Your world is saved on this device; see <code>supabase/schema.sql</code> for the persistent-server build.</p>`;
+    <p class="hint">At 1×, one campaign hour takes one real hour. Faster clock settings are available. Away progress is capped at 720 simulation hours per return. Your world is saved on this device.</p>`;
 }
 
 // ---------------- rendering ----------------
@@ -355,6 +370,7 @@ function renderInspector() {
   for (const [k, v] of Object.entries(r.supplies)) if (v < 35) warns.push(`${k} ${Math.round(v)}`);
   for (const [k, v] of Object.entries(r.infra)) if (v < 40) warns.push(`${k} ${Math.round(v)}`);
   const here = state.assignments.filter((a) => a.regionId === r.id);
+  const field = fieldSummary(state, r.id);
   $("#inspector").innerHTML = `
     <p class="kicker">${esc(th.name)} · ${esc(r.type)}</p>
     <h2>${esc(r.name)}</h2>
@@ -371,6 +387,7 @@ function renderInspector() {
     </div>
     <h3>Services</h3><div class="stat-rows">${Object.entries(r.infra).map(([k, v]) => barHTML(v, k)).join("")}</div>
     <h3>Supplies</h3><div class="stat-rows">${Object.entries(r.supplies).map(([k, v]) => barHTML(v, k)).join("")}</div>
+    ${field ? `<h3>Regional operation</h3><p class="hint">${esc(field.kind)} · ${Math.round(field.progress)}% complete · ${field.ageHours}h elapsed · route reliability ${Math.round(field.reliability)}%${field.interruptedHours ? ` · interrupted ${field.interruptedHours}h` : ""}</p>` : ""}
     ${warns.length ? `<p style="margin-top:.6rem">${warns.map((w) => `<span class="tag warn">⚠ ${esc(w)}</span>`).join("")}</p>` : ""}
     <h3>Work available here</h3>
     ${here.length ? here.map((a) => `<div class="assignment"><span class="a-title">${esc(a.title)}</span><div class="hint">${esc(a.desc)}</div>
@@ -653,6 +670,8 @@ let mousePos = null, mouseFiring = false, shootHold = false, sprayTimer = 0;
 let tac = null;
 const keys = new Set(); let joyVec = { x: 0, y: 0 }, workHold = false;
 let squadMode = "follow"; // follow | hold | assist
+let controller = readController([]), appliedQuality = null;
+let loadoutKey = "";
 const TASK_GLYPH = { delivery: "▦", repair: "⚙", medical: "✚", recon: "◎", comms: "≋", civilian: "♥", secure: "◆" };
 const PAINTS = { "Olive Drab": "#5b6636", "Harbour Grey": "#6b7684", "Snowline White": "#cfd6dd", "Solmere Tan": "#b0925a", "Night Slate": "#3b4353" };
 
@@ -660,7 +679,7 @@ function seededRand(seedStr) {
   let h = 2166136261; for (const c of String(seedStr)) { h ^= c.charCodeAt(0); h = Math.imul(h, 16777619); }
   return () => { h = Math.imul(h ^ (h >>> 13), 0x5bd1e995); return ((h >>> 8) % 10000) / 10000; };
 }
-function deployAssignment(assignmentId) {
+function deployAssignment(assignmentId, resume = null) {
   ensureCareer(state); checkRecovery(state);
   if (state.player.status !== "active") {
     const hrs = Math.max(0, Math.round((state.player.career.recoveringUntil - state.simMinutes) / 60));
@@ -668,9 +687,9 @@ function deployAssignment(assignmentId) {
       `<p>${state.player.status === "pow" ? "You were wounded and captured. Under the simulated exchange process you return to duty in about " + hrs + " sim-hour(s). Your rank, record and unit are intact — captivity is part of a soldier's career, not the end of it." : "Wounded and evacuated. You return to duty in about " + hrs + " sim-hour(s). Meanwhile the Operations Room, diplomacy and the chronicle stay open."}</p>`);
     return;
   }
-  const a = state.assignments.find((x) => x.id === assignmentId);
+  const a = resume?.assignment?.id === assignmentId ? resume.assignment : state.assignments.find((x) => x.id === assignmentId);
   if (!a) return;
-  acceptAssignment(state, a.id);
+  if (!resume) acceptAssignment(state, a.id);
   selectedRegionId = a.regionId;
   const r = regionById(state, a.regionId);
   const rnd = seededRand(r.id + a.type);
@@ -712,9 +731,16 @@ function deployAssignment(assignmentId) {
     commanderOrder: null, inVehicle: null, station: "driver", weaponId: "assault", rockets: 6, nightVision: false, thermal: false, siegeFireTimer: 3,
     siegeNodes: [3, 3, 3], siegeDisabledUntil: 0, siegeWasDisabled: false, siegeHitFlash: 0,
   };
-  squadMode = "follow";
-  $("#squad-mode").textContent = "Squad order: Follow";
-  $("#tac-title").textContent = `Tactical — ${r.name}`;
+  tac.navGrid = createNavigationGrid(buildings);
+  tac.mates.forEach((m, i) => {
+    Object.assign(m, openSquadPosition(tac.navGrid, m));
+    m.fatigue = state.squad[i]?.fatigue || 0;
+  });
+  const resumed = restoreTacticalSession(tac, resume);
+  squadMode = resumed && ["follow", "hold", "assist"].includes(resume.squadMode) ? resume.squadMode : "follow";
+  $("#squad-mode").textContent = `Squad order: ${squadMode[0].toUpperCase()}${squadMode.slice(1)}`;
+  const country = state.world?.countries.find(c => c.id === SECTOR_COUNTRIES[r.id]);
+  $("#tac-title").textContent = `Tactical — ${r.name}${country ? ` · ${country.name}` : ""}`;
   $("#tac-brief").textContent = `${a.title}. ${a.desc} ${TASK_TYPES[a.type]?.verb} at each marked point (${TASK_GLYPH[a.type] || "◆"}). HQ is bottom-left; truck low-left, Atlas walker top-right, dark patches are mud. Q = pulse carbine, G = pilot Atlas.`;
   if (!settings.reduceMotion) {
     const intensity = { Rain: 0.65, Storm: 1, Snow: 0.75 }[r.weather] ?? 0;
@@ -726,7 +752,8 @@ function deployAssignment(assignmentId) {
   radio("squad", `${state.player.callsign} on the ground at ${r.name} with squad. ${a.title}.`);
   radio("region", `${r.name} conditions: ${r.weather}, control ${Math.round(r.control)}. Report age ${r.reportAgeH}h.`);
   radio("squad", `Ground check: mud patches marked dark. Roads grip, mud slides and bogs wheels — the Atlas walker (G, top-right) bridges it on its legs.`);
-  issueAdvanceOrder();
+  if (!resumed) issueAdvanceOrder();
+  else { renderOrderHud(true); radio("squad", "Local assignment restored. Your squad is with you."); }
   canvas.focus({ preventScroll: true });
   if (mode3d !== "2d" && world3d) world3d.build(tac, state, ROAD_SEGS);
   if (settings.default3d !== false && mode3d === "2d") cycleView3d();
@@ -901,6 +928,37 @@ function sourcePos() {
   if (!tac) return tac?.player;
   return tac.atlas.piloted ? tac.atlas : tac.player.inVehicle ? tac.motor[tac.player.inVehicle] : tac.player.inTruck ? tac.truck : tac.player;
 }
+function currentVehicle() {
+  if (!tac) return null;
+  if (tac.atlas.piloted) return { kind: "atlas", v: tac.atlas };
+  if (tac.player.inVehicle && tac.motor[tac.player.inVehicle]) return { kind: tac.player.inVehicle, v: tac.motor[tac.player.inVehicle] };
+  return tac.player.inTruck ? { kind: "truck", v: tac.truck } : null;
+}
+function applyFieldInjury(amount) {
+  const result = woundPlayer(state, amount, tac.region.id);
+  if (result.summary) radio("squad", result.summary);
+  if (result.outcome === "wounded" || result.outcome === "pow" || result.outcome === "kia") {
+    tac.finished = true; tac.done = true; save(); showView("ops"); renderAll();
+  }
+}
+// Resolve the existing fictional equipment menu's service qualifications.
+function weaponUnlocked(def) {
+  const c = ensureCareer(state);
+  return def?.unlock === "basic" || c.qualifications.includes(def?.unlock)
+    || (def?.unlock === "infantry-corporal" && c.rankIndex >= 3 && c.qualifications.includes("infantry"));
+}
+function selectWeapon(id) {
+  if (!tac) return;
+  if (id === "tool") tac.weapon = "tool";
+  else if (WEAPON_BY_ID[id] && weaponUnlocked(WEAPON_BY_ID[id])) { tac.weaponId = id; tac.weapon = "pulse"; }
+  else return;
+  updateTacHud();
+}
+function toggleGear(id) {
+  if (!tac || !ensureCareer(state).qualifications.includes("recon")) { tacStatus("This view requires reconnaissance qualification."); return; }
+  if (id === "thermal") { tac.thermal = !tac.thermal; if (tac.thermal) tac.nightVision = false; }
+  if (id === "nightVision") { tac.nightVision = !tac.nightVision; if (tac.nightVision) tac.thermal = false; }
+}
 function siegePos() {
   if (!tac || tac.time < 14) return null;
   const ph = (tac.time - 14) % 85;
@@ -978,8 +1036,8 @@ function firePulse() {
 function updateTactical(dt) {
   if (!tac || currentView !== "tactical") return;
   const p = tac.player, r = tac.region;
-  let ix = (keys.has("arrowright") || keys.has("d") ? 1 : 0) - (keys.has("arrowleft") || keys.has("a") ? 1 : 0) + joyVec.x;
-  let iy = (keys.has("arrowdown") || keys.has("s") ? 1 : 0) - (keys.has("arrowup") || keys.has("w") ? 1 : 0) + joyVec.y;
+  let ix = (keys.has("arrowright") || keys.has("d") ? 1 : 0) - (keys.has("arrowleft") || keys.has("a") ? 1 : 0) + joyVec.x + controller.x;
+  let iy = (keys.has("arrowdown") || keys.has("s") ? 1 : 0) - (keys.has("arrowup") || keys.has("w") ? 1 : 0) + joyVec.y + controller.y;
   const len = Math.hypot(ix, iy); if (len > 1) { ix /= len; iy /= len; }
   if ((mode3d === "third" || mode3d === "first") && world3d && typeof world3d.yaw === "number") {
     // Screen-relative movement: W moves away from the camera, D to its right.
@@ -1083,7 +1141,8 @@ function updateTactical(dt) {
     if (squadMode === "hold" && tac.holdPos) { tx = tac.holdPos.x + (i - 1) * 24; ty = tac.holdPos.y + (i - 1) * 12; }
     else if (squadMode === "assist" && assistPt && !p.inTruck) { tx = assistPt.x + (i - 1) * 30; ty = assistPt.y + 22; }
     else { tx = p.x - Math.cos(p.angle) * (34 + i * 14) + (i - 1) * 20; ty = p.y - Math.sin(p.angle) * (34 + i * 14) + (i - 1) * 14; }
-    m.x += (tx - m.x) * Math.min(1, dt * 3.2); m.y += (ty - m.y) * Math.min(1, dt * 3.2);
+    stepSquadmate(m, { x: tx, y: ty }, tac.navGrid, tac.buildings, dt);
+    if (state.squad[i]) state.squad[i].fatigue = m.fatigue;
   });
   // civilians run home↔work routines
   for (const c of tac.civs) {
@@ -1107,7 +1166,7 @@ function updateTactical(dt) {
       if (!dead && pu.hostile) {
         const srcNow = sourcePos();
         const rr2 = tac.atlas.piloted ? 48 : p.inVehicle === "heli" ? 32 : p.inVehicle === "tank" ? 36 : p.inVehicle ? 28 : p.inTruck ? 26 : 16;
-        if (Math.hypot(srcNow.x - pu.x, srcNow.y - pu.y) < rr2) { dead = true; damageFromHostile(srcNow, pu.damage || 1); if (tac.finished) { tac.pulses.splice(i, 1); continue; } }
+        if (Math.hypot(srcNow.x - pu.x, srcNow.y - pu.y) < rr2) { dead = true; applyFieldInjury(pu.damage || 1); if (!tac || tac.finished) return; }
       }
       if (!dead && !pu.hostile && tac.buildings.some((b) => pu.x > b.x && pu.x < b.x + b.w && pu.y > b.y && pu.y < b.y + b.h)) {
         dead = true; spawnSplat(pu.x, pu.y, 6, "120,210,240"); if (gpu.ready) gpu.burst(pu.x, pu.y);
@@ -1211,7 +1270,7 @@ function updateTactical(dt) {
   const nearPatrol = tac.patrols.some((pa) => tac.time >= (pa.disabledUntil || 0) && Math.hypot(pa.x - p.x, pa.y - p.y) < 78)
     || (spAura && Math.hypot(spAura.x - p.x, spAura.y + 30 - p.y) < 180);
   const squadScreens = squadMode === "assist" || tac.mates.some((m) => Math.hypot(m.x - p.x, m.y - p.y) < 90);
-  const working = !tac.finished && (keys.has("e") || workHold) && nearest && Math.hypot(nearest.x - p.x, nearest.y - p.y) < workR;
+  const working = !tac.finished && (keys.has("e") || workHold || controller.work) && nearest && Math.hypot(nearest.x - p.x, nearest.y - p.y) < workR;
   if (working) {
     if (nearPatrol && !squadScreens) {
       tacStatus("Opposing patrol (◆) nearby — work is paused. Reposition, or order the squad to assist.");
@@ -1468,13 +1527,38 @@ for (const v of Object.values(tac.motor)) {
 let lastT = performance.now();
 function frame(now) {
   const dt = Math.min(0.05, (now - lastT) / 1000); lastT = now;
-  if (tac) { tac.time += dt; updateTactical(dt); }
+  if (currentView === "tactical" && tac) {
+    controller = readController(navigator.getGamepads?.() || [], controller.buttons);
+    if (controller.pressed[1]) toggleTruck();
+    if (controller.pressed[2]) $("#squad-mode").click();
+    if (world3d && mode3d !== "2d") {
+      world3d.yaw += controller.lookX * dt * 2;
+      world3d.pitch = Math.max(-1.2, Math.min(1.2, world3d.pitch + controller.lookY * dt * 1.5));
+      if (world3d.ready && appliedQuality !== settings.quality) {
+        const scale = { low: 2, balanced: 1.35, high: 1 }[settings.quality] || 1.35;
+        world3d.engine?.setHardwareScalingLevel?.(scale);
+        if (world3d.scene) world3d.scene.shadowsEnabled = settings.quality !== "low";
+        appliedQuality = settings.quality;
+      }
+    }
+  } else controller = readController([]);
+  if (tac && currentView === "tactical") { tac.time += dt; updateTactical(dt); }
+  fieldAudio.update(dt, settings.audio && !document.hidden, currentView === "tactical" ? tac : null, tac?.player);
   if (tac && currentView === "tactical" && !settings.reduceMotion) {
     const wi = { Rain: 0.65, Storm: 1, Snow: 0.75 }[tac.region.weather] ?? 0;
     gpu.setWeather(tac.region.weather.toLowerCase(), wi, (tac.region.wind || 10) * 1.2);
     gpu.frame(dt);
   }
-  if (mode3d !== "2d" && world3d && tac) { world3d.sync(tac, state, dt); }
+  if (mode3d !== "2d" && world3d && tac && currentView === "tactical") {
+    try { world3d.sync(tac, state, dt); }
+    catch (err) {
+      console.warn("3D rendering unavailable", err);
+      mode3d = "2d"; $("#world3d")?.classList.add("hidden");
+      canvas.style.visibility = "visible"; gpuCanvas.style.visibility = "visible";
+      $("#btn-view3d").textContent = MODE3D_LABEL["2d"];
+      syncPlayClass(); drawTactical(); tacStatus("3D rendering stopped. The tactical map remains available.");
+    }
+  }
   else if (currentView === "tactical") drawTactical();
   requestAnimationFrame(frame);
 }
@@ -1490,10 +1574,10 @@ window.addEventListener("keydown", (e) => {
   if (k === "q" && tac && !e.repeat) toggleWeapon();
   if (k === "g" && tac && !e.repeat) toggleAtlas();
   if (k === "v" && !e.repeat) cycleView3d();
-  if (["1", "2", "3", "4", "5", "6"].includes(key)) { const ids = ["pistol", "assault", "marksman", "mg", "shotgun", "antitank"]; selectWeapon(ids[Number(key) - 1]); }
-  if (key === "t" && !e.repeat) toggleGear("thermal");
-  if (key === "n" && !e.repeat) toggleGear("nightVision");
-  if (key === "c" && !e.repeat && tac && currentVehicle() && currentVehicle().kind !== "truck") { tac.station = "commander"; tac._vehKey = ""; recordAction(state, "leadership"); updateTacHud(); }
+  if (["1", "2", "3", "4", "5", "6"].includes(k)) { const ids = ["pistol", "assault", "marksman", "mg", "shotgun", "antitank"]; selectWeapon(ids[Number(k) - 1]); }
+  if (k === "t" && !e.repeat) toggleGear("thermal");
+  if (k === "n" && !e.repeat) toggleGear("nightVision");
+  if (k === "c" && !e.repeat && tac && currentVehicle() && currentVehicle().kind !== "truck") { tac.station = "commander"; tac._vehKey = ""; recordAction(state, "leadership"); updateTacHud(); }
 });
 window.addEventListener("keyup", (e) => keys.delete(e.key.toLowerCase()));
 function toggleTruck() {
@@ -1535,6 +1619,10 @@ $("#btn-truck").addEventListener("click", toggleTruck);
 function renderLoadout() {
   const row = $("#loadout-row"); if (!row || !tac) return;
   ensureCareer(state);
+  const c = state.player.career;
+  const key = [c.rankIndex, c.qualifications.join(","), tac.weapon, tac.weaponId, Math.ceil(tac.rockets)].join("|");
+  if (key === loadoutKey && row.childElementCount) return;
+  loadoutKey = key;
   row.innerHTML = WEAPONS.map((w) => {
     const un = weaponUnlocked(w.def || w);
     const active = tac.weapon === "pulse" && tac.weaponId === w.id;
@@ -1543,6 +1631,10 @@ function renderLoadout() {
   }).join("") + `<button class="btn small loadout-opt ${tac.weapon === "tool" ? "primary" : ""}" data-weapon="tool" title="Hold E / WORK to work points">Wrench (tool) [E]</button>`;
   row.querySelectorAll("[data-weapon]").forEach((b) => b.addEventListener("click", () => selectWeapon(b.dataset.weapon)));
 }
+$("#btn-kit")?.addEventListener("click", () => {
+  const open = document.body.classList.toggle("kit-open");
+  $("#btn-kit").setAttribute("aria-expanded", String(open));
+});
 $("#btn-weapon")?.addEventListener("click", toggleWeapon);
 $("#btn-atlas")?.addEventListener("click", toggleAtlas);
 {
@@ -1557,13 +1649,15 @@ let world3d = null, World3DClass = null;
 const MODES3D = ["2d", "third", "first", "cinematic"];
 const MODE3D_LABEL = { "2d": "3D view: Off", third: "3D: Third-person", first: "3D: First-person", cinematic: "3D: Cinematic" };
 async function ensureWorld3d() {
-  if (world3d) return world3d;
+  if (world3d) { try { await world3d._initPromise; return world3d; } catch { return null; } }
   try {
     const mod = await import("../src3d/babylon/bundle.js");
     World3DClass = mod.World3D;
     world3d = new World3DClass($("#world3d"));
+    await world3d._initPromise;
     return world3d;
   } catch (err) {
+    world3d?.dispose(); world3d = null;
     showModal("3D view unavailable", `<p>The 3D layer could not start (${esc(err.message || err)}). The 2D tactical view remains fully playable.</p>`);
     return null;
   }
@@ -1588,7 +1682,14 @@ async function cycleView3d() {
   $("#world3d")?.classList.remove("hidden");
   canvas.style.visibility = "hidden"; gpuCanvas.style.visibility = "hidden";
   w.setMode(next);
-  if (tac) w.build(tac, state, ROAD_SEGS);
+  try { if (tac) w.build(tac, state, ROAD_SEGS); }
+  catch (err) {
+    console.warn("3D scene construction failed", err);
+    mode3d = "2d"; $("#world3d")?.classList.add("hidden");
+    canvas.style.visibility = "visible"; gpuCanvas.style.visibility = "visible";
+    if (btn) btn.textContent = MODE3D_LABEL["2d"];
+    syncPlayClass(); tacStatus("3D scene unavailable. The tactical map remains available."); return;
+  }
   w.setAuthoredMode(settings.assetMode === "authored");
   if (btn) btn.textContent = MODE3D_LABEL[next];
   tacStatus(next === "first" ? "FIRST-PERSON — drag to look, WASD moves, click/G fires your selected weapon. V cycles view."
@@ -1648,40 +1749,23 @@ $("#btn-return").addEventListener("click", () => {
 });
 
 // ---------------- simulation loop ----------------
-let tickAccMs = 0, lastTickWall = Date.now();
 setInterval(() => {
-  const now = Date.now();
-  let ticked = false;
-  if (settings.speed > 0 && !state.outcome) {
-    tickAccMs += now - lastTickWall;
-    const stepMs = SEC_PER_SIM_HOUR * 1000 / settings.speed;
-    while (tickAccMs >= stepMs) {
-      ticked = true;
-      tickAccMs -= stepMs;
-      const before = state.outcome;
-      const evs = tickHour(state);
-      // surface at most a couple of world events to the radio net
-      evs.slice(0, 2).forEach((t) => radio("region", t));
-      if (state.world?.pendingIncident && state.world.pendingIncident.id !== shownIncidentId) showIncidentModal(state.world.pendingIncident);
-      if (!before && state.outcome) {
-        save(); renderAll();
-        showModal(`${esc(state.outcome)} — debrief`, `<p>${esc(state.chronicle[0]?.text || "")}</p>
-          <p>What changed is preserved: regions keep their services, damage and history, and the Chronicle keeps the record.
-             The world now continues in the <b>Recovery Phase</b> — reconstruction, reopening clinics and schools, people coming home —
-             or begin the next seven-day operation on the same map. Archived operations are never erased.</p>`,
-          "Begin next operation", () => startNextOperation());
-        radio("command", `Operation concluded: ${state.outcome} (${state.outcomeScore}/100). Recovery phase begins.`);
-        tone(440, 0.2);
-      }
-    }
-    if (tickAccMs > 0) { /* keep partial progress toward next hour */ }
+  const ticked = syncClock();
+  const events = pendingClockEvents.splice(0);
+  events.slice(-2).forEach(t => radio("region", t));
+  if (state.world?.pendingIncident && state.world.pendingIncident.id !== shownIncidentId) showIncidentModal(state.world.pendingIncident);
+  if (pendingConclusion) {
+    pendingConclusion = false;
+    save(); renderAll();
+    showModal(`${esc(state.outcome)} — debrief`, `<p>${esc(state.chronicle[0]?.text || "")}</p>
+      <p>The world continues in recovery. Start the next operation to carry its current conditions forward.</p>`,
+      "Begin next operation", () => startNextOperation());
+    radio("command", `Operation concluded: ${state.outcome}. Recovery phase begins.`);
+    tone(440, 0.2);
   }
-  lastTickWall = now;
-  if (settings.speed > 0) {
-    renderHeader();
-    // Rebuild panels only when the world actually ticked, so clicks/focus
-    // on the map are never stolen between sim-hours.
-    if (ticked && !state.outcome) { checkRecovery(state); renderCommand(); renderOps(); renderInspector(); renderGlobal(); renderChronicle(); if (currentView === "map") renderMap(); }
+  if (ticked) {
+    save(); renderHeader(); renderCommand(); renderOps(); renderInspector(); renderGlobal(); renderChronicle();
+    if (currentView === "map") renderMap();
   }
 }, 700);
 
@@ -1698,6 +1782,7 @@ setInterval(save, 15000);
 
 // ---------------- header / misc controls ----------------
 $$(".speed-btn").forEach((b) => b.addEventListener("click", () => {
+  syncClock();
   settings.speed = +b.dataset.speed; saveSettings(); applySettings();
   radio("command", settings.speed === 0 ? "World clock paused (your local pause — the campaign record is untouched)." : `World clock at ${settings.speed}×.`);
 }));
@@ -1754,11 +1839,14 @@ $("#set-assets")?.addEventListener("change", (e) => {
   radio("squad", settings.assetMode === "authored" ? "Authored soldier model loading through the asset pipeline — procedural rig stands by as fallback." : "Procedural soldier rig active — reacts to wounds, aim and terrain.");
 });
 $("#set-3d")?.addEventListener("change", (e) => { settings.default3d = e.target.checked; saveSettings(); radio("squad", settings.default3d ? "Missions will start in third-person 3D. Press V anytime to change view." : "Missions will start in the 2D tactical view. Press V for 3D."); });
+$("#set-quality")?.addEventListener("change", e => { settings.quality = e.target.value; saveSettings(); });
 $("#set-text").addEventListener("change", (e) => { settings.text = e.target.value; saveSettings(); applySettings(); });
 $("#set-contrast").addEventListener("change", (e) => { settings.contrast = e.target.checked; saveSettings(); applySettings(); });
 $("#set-motion").addEventListener("change", (e) => { settings.reduceMotion = e.target.checked; saveSettings(); applySettings(); if (e.target.checked && gpuCanvas) gpuCanvas.style.display = "none"; });
 $("#set-shake").addEventListener("change", (e) => { settings.shake = e.target.checked; saveSettings(); });
-$("#set-audio").addEventListener("change", (e) => { settings.audio = e.target.checked; saveSettings(); applySettings(); if (settings.audio) tone(660, 0.1); });
+$("#set-audio").addEventListener("change", (e) => { settings.audio = e.target.checked; saveSettings(); applySettings(); if (settings.audio) { fieldAudio.unlock(); tone(660, 0.1); } });
+window.addEventListener("pointerdown", () => { if (settings.audio) fieldAudio.unlock(); });
+window.addEventListener("keydown", () => { if (settings.audio && !fieldAudio.ctx) fieldAudio.unlock(); });
 $("#set-subtitles").addEventListener("change", (e) => { settings.subtitles = e.target.checked; saveSettings(); renderRadio(); });
 $("#ch-squad").addEventListener("change", (e) => { settings.chSquad = e.target.checked; saveSettings(); });
 $("#ch-region").addEventListener("change", (e) => { settings.chRegion = e.target.checked; saveSettings(); });
@@ -1776,12 +1864,14 @@ if (state.outcome) {
   showModal(`Welcome back — ${esc(state.outcome)}`, `<p>The operation concluded while the world kept its record. You are in the <b>Recovery Phase</b>:
     keep rebuilding, or begin the next operation on the same map.</p>${briefingHTML()}`,
     "Begin next operation", startNextOperation);
+} else if (state.tacticalSession && state.player.status === "active") {
+  deployAssignment(state.tacticalSession.assignment.id, state.tacticalSession);
 } else if (awayHours >= 1 && awayEvents.length) {
   // Game-first: one radio line instead of a text wall; full record lives in HQ chronicle.
   radio("command", `While you were away (${awayHours} sim-hour(s)): ${awayEvents[awayEvents.length - 1] || "the line held."} Straight back to work — deploying you now.`);
   if (state.player.status === "active" && state.assignments[0]) deployAssignment(state.assignments[0].id);
-} else if (freshInstall) {
-  // Game-first boot: straight onto the ground in 3D. HQ/briefing is one button away in the HUD.
+} else {
+  // Resume active campaigns directly on the ground, including older saves.
   if (state.player.status === "active" && state.assignments[0]) deployAssignment(state.assignments[0].id);
 }
 save();

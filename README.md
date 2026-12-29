@@ -12,7 +12,7 @@ and everything you repaired is still repaired.
 
 ## Play it
 
-No build step, no dependencies — any static server works:
+The checked-in build runs on any static server. With Node.js installed:
 
 ```bash
 npm start          # python3 http.server on 0.0.0.0:8000

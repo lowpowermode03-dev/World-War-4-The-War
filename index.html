@@ -21,8 +21,9 @@
   </div>
   <div class="speed" role="group" aria-label="Simulation speed">
     <button data-speed="0" class="speed-btn" title="Pause the world">❚❚</button>
-    <button data-speed="1" class="speed-btn active" title="Normal pace — the prototype compresses seven days so a full operation can be played in a sitting (1 sim-hour ≈ 12s)">1×</button>
+    <button data-speed="1" class="speed-btn active" title="Real time — one campaign hour per real hour">1×</button>
     <button data-speed="4" class="speed-btn" title="Fast pace — watch fronts, weather and supply lines move">4×</button>
+    <button data-speed="120" class="speed-btn" title="Accelerated simulation — one campaign hour every 30 seconds">120×</button>
   </div>
   <div class="player-chip"><span id="chip-dot" class="chip-dot"></span><span id="chip-text">Lantern-7 · Transport</span></div>
 </header>
@@ -214,6 +215,7 @@
           <span id="weapon-mode" class="pill">Tool mode</span>
           <span id="mud-status" class="pill">Surface: firm</span>
           <button id="btn-weapon" class="btn small">Pulse carbine (Q)</button>
+          <button id="btn-kit" class="btn small" aria-expanded="false" aria-controls="loadout-row">Equipment</button>
           <span id="tac-status" class="tac-status" role="status">Not deployed.</span>
         </div>
         <div id="loadout-row" class="row" aria-label="Infantry loadout"></div>
@@ -266,9 +268,11 @@
         <label class="check"><input type="checkbox" id="set-contrast"> High contrast</label>
         <label class="check"><input type="checkbox" id="set-motion"> Reduce motion &amp; weather particles</label>
         <label class="check"><input type="checkbox" id="set-shake" checked> Camera shake (gentle)</label>
-        <label class="check"><input type="checkbox" id="set-audio"> Radio clicks &amp; completion tone</label>
+        <label class="check"><input type="checkbox" id="set-audio"> Spatial ambience, footsteps &amp; radio tones</label>
         <label class="check"><input type="checkbox" id="set-subtitles" checked> Subtitles / radio text log</label>
         <label class="check"><input type="checkbox" id="set-3d" checked> Start missions in third-person 3D (V changes view anytime)</label>
+        <label class="row">Graphics quality <select id="set-quality"><option value="low">Low</option><option value="balanced" selected>Balanced</option><option value="high">High</option></select></label>
+        <p class="hint">Standard controllers support left stick movement, right stick camera, A to work, B to board and X to cycle squad orders.</p>
         <label class="row">Your soldier model (3D view, key V)
           <select id="set-assets"><option value="procedural" selected>Procedural detailed rig (adapts to wounds/aim)</option><option value="authored">Authored GLB soldier (Vanguard, real walk/run clips)</option></select>
         </label>
