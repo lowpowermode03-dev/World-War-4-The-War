@@ -7,11 +7,23 @@ import {
   acceptAssignment, recordAction, commandAction, makeCommanderOrder, stepCommanderOrder, authorityFor, rankOf, checkRecovery, woundPlayer, refuseEvacuation, careerScore,
 } from "./sim.js";
 import { sampleMud, tractionAt, stepVehicle, stepPulse } from "./physics.js";
+import { createTrackedVehicle, stepTrackedVehicle, createHelicopter, stepHelicopter, createAircraft, stepAircraft, createCombinedArmsWorld, stepCombinedArmsWorld, assessCombinedArmsReadiness } from "./combined-arms.js";
 import { GpuParticles } from "./webgpu.js";
 import { WEAPONS, WEAPON_BY_ID, VEHICLE_BY_ID } from "./equipment.js";
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 const clamp = (v, a = 0, b = 100) => Math.max(a, Math.min(b, v));
+// Public engine-independent combined-arms API for the Babylon renderer and future vehicle stations.
+const combinedArmsWorld = createCombinedArmsWorld();
+window.WW4CombinedArms = Object.freeze({
+  world: combinedArmsWorld,
+  createTrackedVehicle, stepTrackedVehicle,
+  createHelicopter, stepHelicopter,
+  createAircraft, stepAircraft,
+  stepWorld: (dt) => stepCombinedArmsWorld(combinedArmsWorld, dt),
+  readiness: () => assessCombinedArmsReadiness(combinedArmsWorld),
+});
+
 const fmtT = (t) => `Day ${Math.floor(t / 1440) + 1} ${String(Math.floor((t % 1440) / 60)).padStart(2, "0")}:${String(Math.floor(t % 60)).padStart(2, "0")}`;
 const fmtPop = (p) => p >= 1000 ? `${Math.round(p / 1000)}k` : `${p}`;
 const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -989,7 +1001,24 @@ function updateTactical(dt) {
     if (!veh.disabled) {
       const baseSpeed = ({ atlas: 140, truck: 330, apc: 285, tank: 165, heli: 430 }[vehKind] || 300)
         * (tac.station === "driver" ? 1.08 : 1) * (vehKind === "heli" && r.weather === "Storm" ? 0.8 : 1);
-      stepVehicle(veh, { x: ix, y: iy }, dt, { maxSpeed: baseSpeed, mudDepth: vehKind === "heli" ? 0 : vehKind === "tank" ? surf.mud * 0.55 : surf.mud, onRoad: surf.road, atlasMode: piloted });
+      if (vehKind === "tank") {
+        // Tracked hulls use differential-track dynamics; preserve the existing tactical state shape.
+        veh._trackedSim ||= createTrackedVehicle({ x: veh.x, z: veh.y, heading: veh.angle || 0, speed: Math.hypot(veh.vx || 0, veh.vy || 0), surface: surf.road ? "road" : surf.mud > 0.62 ? "mud" : surf.mud > 0.25 ? "field" : "road", health: veh.health ?? 100 });
+        veh._trackedSim.surface = surf.road ? "road" : surf.mud > 0.62 ? "mud" : surf.mud > 0.25 ? "field" : "road";
+        stepTrackedVehicle(veh._trackedSim, { throttle: -iy, steering: ix }, dt, { maxSpeed: baseSpeed / 18 });
+        veh.x = veh._trackedSim.x; veh.y = veh._trackedSim.z; veh.angle = Math.atan2(Math.cos(veh._trackedSim.heading), Math.sin(veh._trackedSim.heading));
+        veh.vx = Math.sin(veh._trackedSim.heading) * veh._trackedSim.speed;
+        veh.vy = Math.cos(veh._trackedSim.heading) * veh._trackedSim.speed;
+        veh.bogged = veh._trackedSim.boggedSeconds;
+      } else if (vehKind === "heli") {
+        // Rotorcraft use a collective/cyclic response instead of pretending to be a wheeled vehicle.
+        veh._heliSim ||= createHelicopter({ x: veh.x, y: 0, z: veh.y, heading: veh.angle || 0, speed: 0 });
+        stepHelicopter(veh._heliSim, { collective: 0.52 + Math.max(0, -iy) * 0.42, cyclicForward: -iy, yaw: ix }, dt);
+        veh.x = veh._heliSim.x; veh.y = veh._heliSim.z; veh.angle = veh._heliSim.heading;
+        veh.vx = Math.sin(veh.angle) * veh._heliSim.speed; veh.vy = Math.cos(veh.angle) * veh._heliSim.speed;
+      } else {
+        stepVehicle(veh, { x: ix, y: iy }, dt, { maxSpeed: baseSpeed, mudDepth: surf.mud, onRoad: surf.road, atlasMode: piloted });
+      }
     } else { veh.vx *= 0.8; veh.vy *= 0.8; veh.x += veh.vx * dt; veh.y += veh.vy * dt; }
     const mgn = piloted ? 52 : vehKind === "heli" ? 30 : vehKind === "tank" ? 38 : vehKind === "apc" ? 28 : 22;
     veh.x = clamp(veh.x, mgn, 960 - mgn); veh.y = clamp(veh.y, mgn, 540 - mgn);
